@@ -266,6 +266,10 @@ public:
     // host konumunu değiştir (MMC Locate); host durmuşsa çizgi hemen yeni yere gider
     void seekTo (double t) { cancelJob(); aud = false; rawSeek (t); }
 
+    // Dışarıdan (otomasyon paneli) çizgi sürükleme: çizgi sürüklerken gider, scrubEnd'de host'a atlanır (cetveldeki tutamaçla aynı)
+    void scrubTime (double t) { phDrag = true; phT = juce::jmax (0.0, t); }
+    void scrubEnd() { if (phDrag) { phDrag = false; seekTo (phT); } }
+
     // Oynat: kaynağı henüz duyulmamış reverse reverb / stutter varsa önce (vokal susturulmuş) taranır, hazırlıklar üretilir, sonra çalma başlar.
     // Böylece efekt eklendiği gibi ilk dinlemede doğru çalar.
     void togglePlay()

@@ -421,11 +421,19 @@ struct MadenciLook : juce::LookAndFeel_V4
         g.drawRoundedRectangle (0.5f, 0.5f, (float) w - 1.f, (float) h - 1.f, 9.f, 1.f);
     }
 
-    void drawCallOutBoxBackground (juce::CallOutBox&, juce::Graphics& g, const juce::Path& path, juce::Image&) override
+    void drawCallOutBoxBackground (juce::CallOutBox& box, juce::Graphics& g, const juce::Path& path, juce::Image& cache) override
     {
-        g.setColour (Pal::card);
+        if (cache.isNull())   // gölge bir kez çizilir (CallOutBox boyut değişince önbelleği sıfırlar)
+        {
+            cache = juce::Image (juce::Image::ARGB, box.getWidth(), box.getHeight(), true);
+            juce::Graphics g2 (cache);
+            juce::DropShadow (juce::Colours::black.withAlpha (0.55f), 12, { 0, 5 }).drawForPath (g2, path);
+        }
+        g.drawImageAt (cache, 0, 0);
+        const auto b = path.getBounds();   // FxCard ile aynı yüzey: üstten alta koyulaşan gradyan + cam kenar
+        g.setGradientFill (juce::ColourGradient (Pal::card.brighter (0.14f), 0.f, b.getY(), Pal::card.darker (0.22f), 0.f, b.getBottom(), false));
         g.fillPath (path);
-        g.setColour (Pal::line.brighter (0.2f));
+        g.setGradientFill (juce::ColourGradient (juce::Colours::white.withAlpha (0.22f), 0.f, b.getY(), juce::Colours::white.withAlpha (0.04f), 0.f, b.getBottom(), false));
         g.strokePath (path, juce::PathStrokeType (1.f));
     }
 };
