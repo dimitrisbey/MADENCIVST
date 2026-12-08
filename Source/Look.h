@@ -270,6 +270,9 @@ namespace Icon
         if (n.startsWith ("Bant")) return layers();
         if (n.startsWith ("Reverb") || n.startsWith (TR ("Karanlık"))) return room();
         if (n.startsWith ("Pan")) return pan();
+        if (n.startsWith ("Decay")) return swell();
+        if (n.startsWith ("Pre")) return clock();
+        if (n.startsWith ("Size")) return room();
         return speaker();
     }
     inline juce::Path clock()
@@ -466,6 +469,7 @@ struct Knob : juce::Slider, private juce::Timer
     int decimals = 2;
     std::function<juce::String (double)> fmt;   // özel değer yazısı (ör. Pan: L 40% / C / R 40%)
     std::function<void()> onRightClick;         // sağ tık (otomasyon)
+    std::function<void()> onClick;              // sürüklemeden tek sol tık (Reverb: baloncuk)
     bool toggle = false;                        // açık / kapalı düğmesi (Ping Pong): tık = değiştir, sürükleme yok
     bool hasAuto = false, autoLive = false;     // kontrolde otomasyon eğrisi var (köşede nokta) / çalarken eğri şu an etkin
     double autoValue = 0.0;                     // etkinken otomasyonun o anki değeri: yay, ibre ve yazı bunu gösterir (knob'un kendi değeri = ayar, değişmez)
@@ -488,7 +492,13 @@ struct Knob : juce::Slider, private juce::Timer
         juce::Slider::mouseDown (e);
     }
     void mouseDrag (const juce::MouseEvent& e) override { if (! rightDown && ! toggleDown) juce::Slider::mouseDrag (e); }
-    void mouseUp (const juce::MouseEvent& e) override { if (! rightDown && ! toggleDown) juce::Slider::mouseUp (e); rightDown = toggleDown = false; }
+    void mouseUp (const juce::MouseEvent& e) override
+    {
+        const bool left = ! rightDown && ! toggleDown;
+        if (left) juce::Slider::mouseUp (e);
+        rightDown = toggleDown = false;
+        if (left && e.mouseWasClicked() && onClick) onClick();
+    }
     void mouseDoubleClick (const juce::MouseEvent& e) override { if (! e.mods.isPopupMenu() && ! toggle) juce::Slider::mouseDoubleClick (e); }
 
     ~Knob() override { stopTimer(); if (wheelOpen) if (auto* h = FxHistory::peek()) h->endGesture(); }

@@ -426,6 +426,32 @@ void MadenciEditor::showToast (const juce::String& m)
     toastUntil = juce::Time::getMillisecondCounter() + 6000;
 }
 
+// Reverb baloncuğu: kartın Decay / Pre-Delay / Size knob'ları (k[14..16]) burada gösterilir; bağlama, senkron ve sağ tık otomasyonu kartla ortak
+struct RvBubble : juce::Component
+{
+    explicit RvBubble (FxCard& c)
+    {
+        for (int i = 0; i < 3; ++i) { k[i] = &c.k[FxCard::kRvK + i]; addAndMakeVisible (*k[i]); }
+        setSize (2 * 16 + 3 * 84 + 2 * 10, 30 + 112 + 10);
+    }
+    ~RvBubble() override { for (auto& x : k) if (x != nullptr) { removeChildComponent (x.getComponent()); x->setVisible (false); } }
+
+    void paint (juce::Graphics& g) override
+    {
+        g.setColour (Pal::dim);
+        g.setFont (uiFont (11.f, true).withExtraKerningFactor (0.08f));
+        g.drawText ("REVERB", getLocalBounds().removeFromTop (28).reduced (16, 0), juce::Justification::centredLeft, false);
+    }
+    void resized() override
+    {
+        auto r = getLocalBounds().reduced (16, 0).withTrimmedTop (30).withHeight (112);
+        for (auto& x : k) if (x != nullptr) { x->setBounds (r.removeFromLeft (84)); r.removeFromLeft (10); }
+    }
+
+private:
+    juce::Component::SafePointer<Knob> k[3];
+};
+
 // Otomasyon penceresi: küçük = knob'un yanında callout; çentikle aynı pencerede büyür (plugin ekranının ortası) / küçülür
 static void showAutoEditor (std::shared_ptr<TrackState> t, const Effect& e, int ki, int sub, juce::String ttl, juce::String top, juce::String bot,
                             juce::Rectangle<int> target, juce::Component::SafePointer<juce::Component> ed, std::function<double()> playU,
@@ -533,6 +559,14 @@ void MadenciEditor::bindCard (int ci)
     bind (11, [] (Effect& f, float v) { f.tail = juce::jlimit (0.f, 1.f, v * 0.01f); });
     bind (12, [] (Effect& f, float v) { f.rnd = juce::jlimit (0.f, 1.f, v * 0.01f); });
     bind (13, [] (Effect& f, float v) { f.scale = juce::jlimit (0, 23, juce::roundToInt (v)); f.scaleAuto = false; });
+    bind (14, [] (Effect& f, float v) { f.rvDecay = juce::jlimit (0.f, 1.f, v * 0.01f); });
+    bind (15, [] (Effect& f, float v) { f.rvPre = juce::jlimit (0.f, 250.f, v); });
+    bind (16, [] (Effect& f, float v) { f.rvSize = juce::jlimit (0.f, 1.f, v * 0.01f); });
+    c.k[9].onClick = [this, ci]   // Reverb'e tek tık: Decay / Pre-Delay / Size baloncuğu
+    {
+        auto& cc = *panel.cards[(size_t) ci];
+        juce::CallOutBox::launchAsynchronously (std::make_unique<RvBubble> (cc), cc.k[9].getScreenBounds(), nullptr);
+    };
     c.notes.onPick = [this, ci] (int d) { editCard (ci, [d] (Effect& f) { f.div = d; }); };
     c.fanNotes.onPick = [this, ci] (int d) { editCard (ci, [d] (Effect& f) { f.fanDiv = d; }); };
     c.k[4].fmt = [] (double v)
@@ -630,6 +664,9 @@ void MadenciEditor::refreshPanel()
         c.k[8].setSkewFactorFromMidPoint (40.0);
         c.k[9].setVisible (! fanCard);   // Reverb: her efektte, Dry/Wet'in solunda
         setup (c.k[9], kReverb, c.accent);
+        setup (c.k[14], kRvDecay, c.accent);
+        setup (c.k[15], kRvPre, c.accent);
+        setup (c.k[16], kRvSize, c.accent);
         c.k[10].setVisible (! fanCard && x.type == Delay);
         setup (c.k[10], kDark, c.accent);
         c.notes.setVisible (! fanCard && (x.type == Stutter || x.type == Delay));
@@ -652,13 +689,13 @@ static bool autoShown (const Effect& x, int ki, double start, double length, dou
     else modWindow (x, start, length, bpm, a, b);
     if (now < a || now > b) return false;
     double u = b > a ? (now - a) / (b - a) : 0.0;
-    if ((x.type == ReverseReverb && (ki == 0 || ki == 5 || ki == 11)) || (x.type == Stutter && (ki == 0 || ki == 9)) || (x.type == TapeStop && ki < 2)
+    if ((x.type == ReverseReverb && (ki == 0 || ki == 5 || ki == 11)) || (x.type == Stutter && (ki == 0 || ki == 9 || ki >= 14)) || (x.type == TapeStop && ki < 2)
         || (x.type == Harmony && (ki == 0 || ki == 1 || ki == 12 || ki == 13)))
         u = x.type == TapeStop && ki == 1 ? 1.0 : 0.0;
     if (ki == 4) out = juce::jlimit (-1.f, 1.f, curveAt (x.pan, u) + x.panPos) * 100.0;
     else if (ki == 6) out = wetGain (x.wc, x.wet, u) * 100.0;
     else if (ki < 3 && ki == fxInfo (x.type).n - 1) out = x.p[ki] * lvlGain (x.lvl, u);
-    else out = autoKnob (x, ki, u) * (ki == 9 || ki == 11 || ki == 12 ? 100.0 : 1.0);
+    else out = autoKnob (x, ki, u) * (ki == 9 || ki == 11 || ki == 12 || ki == 14 || ki == 16 ? 100.0 : 1.0);
     return true;
 }
 
@@ -687,6 +724,9 @@ void MadenciEditor::syncValues()
         set (11, x.tail * 100.f);
         set (12, x.rnd * 100.f);
         set (13, x.scale);
+        set (14, x.rvDecay * 100.f);
+        set (15, x.rvPre);
+        set (16, x.rvSize * 100.f);
         if (c.notes.sel != x.div) { c.notes.sel = x.div; c.notes.repaint(); }
         if (c.fanNotes.sel != x.fanDiv) { c.fanNotes.sel = x.fanDiv; c.fanNotes.repaint(); }
 

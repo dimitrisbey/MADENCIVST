@@ -179,7 +179,7 @@ void MadenciProcessor::allocDsp()
             for (auto& X : L->xfx) { X.brn[c].prepare (sr); X.wid.prepare (sr); }
             L->dk1[c].set (false, 800.0, sr); L->dk2[c].set (false, 800.0, sr); L->sdk1[c].set (false, 800.0, sr); L->sdk2[c].set (false, 800.0, sr);
         }
-    for (auto& L : lanes) for (auto& S : L->rvs) S.rv.setSampleRate (sr);   // bellek burada ayrılır, audio thread'de değil
+    for (auto& L : lanes) for (auto& S : L->rvs) S.rv.prepare (sr);   // bellek burada ayrılır, audio thread'de değil
     resetDsp();
     ringsReady.store (true, std::memory_order_release);
 }
@@ -191,7 +191,7 @@ void MadenciProcessor::resetDsp()
         for (auto& p : L->ps) p.reset();
         for (auto& p : L->sps) p.reset();
         L->thickId = L->sthickId = -1;
-        for (auto& S : L->rvs) { S.id = 0; S.fed = false; S.in[0] = S.in[1] = 0.f; S.amt = -1.f; S.rv.reset(); }
+        for (auto& S : L->rvs) { S.id = 0; S.fed = false; S.in[0] = S.in[1] = 0.f; S.rv.reset(); }
         for (int c = 0; c < 2; ++c) { L->phn[c].reset(); L->dk1[c].reset(); L->dk2[c].reset(); L->sphn[c].reset(); L->sdk1[c].reset(); L->sdk2[c].reset(); }
         L->phoneOn = L->darkOn = L->sphoneOn = L->sdarkOn = false;
         for (auto& X : L->xfx) X.on[0] = X.on[1] = false;
@@ -212,7 +212,7 @@ MadenciProcessor::Key MadenciProcessor::keyOf (const Effect& e, double bpm) cons
         k.div = juce::jlimit (0, 23, juce::roundToInt (autoKnob (e, 13, 0.0)));
         k.rv = juce::jlimit (0.f, 1.f, autoKnob (e, 1, 0.0) * 0.01f); k.b = juce::jlimit (0.f, 1.f, autoKnob (e, 12, 0.0));
     }
-    else { k.a = (float) stutterReps (e, bpm); k.div = e.div; k.bpm = bpm; k.rv = autoKnob (e, 9, 0.0); }
+    else { k.a = (float) stutterReps (e, bpm); k.div = e.div; k.bpm = bpm; k.rv = autoKnob (e, 9, 0.0); k.rd = autoKnob (e, 14, 0.0); k.rp = autoKnob (e, 15, 0.0); k.rs = autoKnob (e, 16, 0.0); }
     return k;
 }
 
@@ -479,7 +479,7 @@ std::shared_ptr<const MadenciProcessor::Prep> MadenciProcessor::renderSwell (Lan
 // Stutter: bölgenin ilk 'dilim' kadarı (nota süresi, projenin BPM'inden) vokal girmeden ÖNCE art arda tekrarlanır;
 // son tekrar tam bölge başlangıcında biter ve gerçek vokal girer. Tekrarlar nota ızgarasına oturur (bölge dilimden kısaysa kalan sessizlik = ritmik boşluk).
 // Reverb'li stutter'ın vokalin üstüne taşan kuyruğu (örnek)
-int MadenciProcessor::stutterTail (const Key& k) const { return k.type == Stutter && k.rv > 0.f ? (int) (1.5 * sr) : 0; }
+int MadenciProcessor::stutterTail (const Key& k) const { return k.type == Stutter && k.rv > 0.f ? (int) (RvSpace::tailSec (k.rd, k.rp) * sr) : 0; }
 
 juce::int64 MadenciProcessor::prepBefore (const Key& k) const
 {
@@ -533,12 +533,10 @@ std::shared_ptr<const MadenciProcessor::Prep> MadenciProcessor::renderStutter (L
         const int total = (int) (slice * reps) + stutterTail (k);
         m.resize ((size_t) total, 0.f);
         auto r = m;
-        juce::Reverb reverb;
-        reverb.setSampleRate (sr);
-        juce::Reverb::Parameters rp;
-        rp.roomSize = 0.6f; rp.damping = 0.4f; rp.wetLevel = 0.6f * k.rv; rp.dryLevel = 0.5f; rp.width = 1.0f; rp.freezeMode = 0.0f;   // dryLevel 0.5 = birim kazanç (JUCE x2)
-        reverb.setParameters (rp);
-        reverb.processStereo (m.data(), r.data(), total);
+        RvSpace sp;   // canlı reverb knob'uyla aynı işlem: kuru + ıslak
+        sp.prepare (sr);
+        sp.set (k.rv, k.rd, k.rp, k.rs);
+        for (size_t i = 0; i < (size_t) total; ++i) { const float d = m[i]; float wl = d, wr = d; sp.process (wl, wr); m[i] = d + wl; r[i] = d + wr; }
         const int fo = (int) juce::jmin<juce::int64> (total, (juce::int64) (0.02 * sr));   // kuyruk sonunda tıkırtı olmasın
         for (int i = 0; i < fo; ++i) { const float g = (float) i / (float) fo; m[(size_t) (total - 1 - i)] *= g; r[(size_t) (total - 1 - i)] *= g; }
         p->d[0] = std::move (m);
@@ -856,18 +854,13 @@ void MadenciProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
             // Reverb knobu (her efekt): efektin çıkışı (wg ağırlıklı) efektin kendi reverbine girer, çıkış sesin ÜSTÜNE eklenir
             auto rvFeed = [&] (const Effect& e, bool aRv, const Mod& m, const float* y, float wg)
             {
-                const float amt = aRv ? juce::jlimit (0.f, 1.f, autoKnob (e, 9, ((double) tin - m.a) * m.invLen)) : e.reverb;
+                const double xa = ((double) tin - m.a) * m.invLen;   // otomasyon konumu
+                const float amt = aRv ? juce::jlimit (0.f, 1.f, autoKnob (e, 9, xa)) : e.reverb;
                 if (amt <= 0.f) return;
                 Lane::RvSlot* S = nullptr; Lane::RvSlot* fr = nullptr;
                 for (auto& q : L.rvs) { if (q.id == e.id) { S = &q; break; } if (q.id == 0 && fr == nullptr) fr = &q; }
-                if (S == nullptr) { if (fr == nullptr) return; S = fr; S->id = e.id; S->amt = -1.f; S->in[0] = S->in[1] = 0.f; S->rv.reset(); }
-                if (std::abs (amt - S->amt) > 0.002f)
-                {
-                    S->amt = amt;
-                    juce::Reverb::Parameters rp;
-                    rp.roomSize = 0.6f; rp.damping = 0.4f; rp.wetLevel = 0.6f * amt; rp.dryLevel = 0.f; rp.width = 1.0f; rp.freezeMode = 0.0f;   // Stutter ile aynı karakter, yalnızca ıslak
-                    S->rv.setParameters (rp);
-                }
+                if (S == nullptr) { if (fr == nullptr) return; S = fr; S->id = e.id; S->in[0] = S->in[1] = 0.f; S->rv.reset(); }
+                S->rv.set (amt, autoKnob (e, 14, xa), autoKnob (e, 15, xa), autoKnob (e, 16, xa));
                 S->in[0] += y[0] * wg; S->in[1] += y[1] * wg; S->fed = true;
             };
             // Ana efekt: ürettiği ses (kazançlı) çıkışa eklenir ve grubuna yazılır. Alt efekt: grubun sesini işler, değişimi çıkışa ekler.
@@ -1022,9 +1015,9 @@ void MadenciProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
                 if (S.id == 0) continue;
                 float rl = S.in[0], rr2 = S.in[1];
                 S.in[0] = S.in[1] = 0.f;
-                S.rv.processStereo (&rl, &rr2, 1);
+                S.rv.process (rl, rr2);
                 add[0] += rl; add[1] += rr2;
-                if (S.fed) { S.tail = (int) (1.5 * sr); S.fed = false; }
+                if (S.fed) { S.tail = S.rv.tailN; S.fed = false; }
                 else if (--S.tail <= 0) S.id = 0;
             }
             if (! tAct) L.thickId = -1;
@@ -1099,6 +1092,9 @@ void writeEffect (juce::XmlElement* x, const Effect& e)
     x->setAttribute ("mode", e.mode);
     x->setAttribute ("fsm", (double) e.fanSmooth);
     x->setAttribute ("rv", (double) e.reverb);
+    x->setAttribute ("rvd", (double) e.rvDecay);
+    x->setAttribute ("rvp", (double) e.rvPre);
+    x->setAttribute ("rvs", (double) e.rvSize);
     x->setAttribute ("tail", (double) e.tail);
     x->setAttribute ("rnd", (double) e.rnd);
     x->setAttribute ("scl", e.scale);
@@ -1170,6 +1166,9 @@ Effect readEffect (const juce::XmlElement& x, int ver)
     e.scale = scl >= 24 ? 0 : juce::jlimit (0, 23, scl);
     e.fanSmooth = juce::jlimit (0.f, 300.f, (float) x.getDoubleAttribute ("fsm", 2.0));
     e.reverb = juce::jlimit (0.f, 1.f, (float) x.getDoubleAttribute ("rv", 0.0));
+    e.rvDecay = juce::jlimit (0.f, 1.f, (float) x.getDoubleAttribute ("rvd", 0.5));
+    e.rvPre = juce::jlimit (0.f, 250.f, (float) x.getDoubleAttribute ("rvp", 0.0));
+    e.rvSize = juce::jlimit (0.f, 1.f, (float) x.getDoubleAttribute ("rvs", 0.5));
     const auto wv = juce::StringArray::fromTokens (x.getStringAttribute ("wcv"), false);
     for (int i = 0; i < kPanN && i < wv.size(); ++i) e.wc[i] = juce::jlimit (-1.f, 1.f, wv[i].getFloatValue());
     const auto lv = juce::StringArray::fromTokens (x.getStringAttribute ("lvl"), false);

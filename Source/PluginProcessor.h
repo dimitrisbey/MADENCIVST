@@ -260,7 +260,7 @@ public:
     bool acceptsMidi() const override { return false; }
     bool producesMidi() const override { return false; }
     bool isMidiEffect() const override { return false; }
-    double getTailLengthSeconds() const override { return 1.5; }   // reverb'li stutter kuyruğu; host (Plugin Nap) plugin'i hemen uyutmasın
+    double getTailLengthSeconds() const override { return 6.0; }   // reverb'li stutter kuyruğu; host (Plugin Nap) plugin'i hemen uyutmasın
     int getNumPrograms() override { return 1; }
     int getCurrentProgram() override { return 0; }
     void setCurrentProgram (int) override {}
@@ -288,7 +288,8 @@ private:
         double bpm = 0.0;
         float rv = 0.f;             // stutter: reverb miktarı. reverse reverb: kuyruk (0..1). harmony: width (0..1)
         float b = 0.f;              // harmony: humanize (0..1)
-        bool operator== (const Key& o) const { return type == o.type && s == o.s && n == o.n && a == o.a && div == o.div && bpm == o.bpm && rv == o.rv && b == o.b; }
+        float rd = 0.f, rp = 0.f, rs = 0.f;   // stutter: reverb DECAY / PRE-DELAY / SIZE
+        bool operator== (const Key& o) const { return type == o.type && s == o.s && n == o.n && a == o.a && div == o.div && bpm == o.bpm && rv == o.rv && b == o.b && rd == o.rd && rp == o.rp && rs == o.rs; }
     };
     struct Prep { int id = -1; Key key; juce::int64 t0 = 0; juce::uint64 srcHash = 0; std::vector<float> d[2]; };
     using PrepSet = std::vector<std::shared_ptr<const Prep>>;
@@ -335,7 +336,7 @@ private:
         bool sphoneOn = false, sdarkOn = false;
         struct XFx { WideChain wid; BurnChain brn[2]; bool on[2] = { false, false }; } xfx[2];   // Wider / Burn durumu: 0 ana efekt, 1 alt efekt
         Biquad dk1[2], dk2[2];   // Delay karanlık ses (2x alçak geçiren)
-        struct RvSlot { juce::Reverb rv; int id = 0, tail = 0; bool fed = false; float in[2] = { 0.f, 0.f }, amt = -1.f; } rvs[8];   // efekt başına canlı reverb (knob 9): efekt bitince kuyruk 1.5 sn sürer
+        struct RvSlot { RvSpace rv; int id = 0, tail = 0; bool fed = false; float in[2] = { 0.f, 0.f }; } rvs[8];   // efekt başına canlı reverb (knob 9): efekt bitince kuyruk 1.5 sn sürer
         bool phoneOn = false, darkOn = false;
         juce::SpinLock swLock;
         std::shared_ptr<const PrepSet> swPub = std::make_shared<PrepSet>(), swCur = swPub;

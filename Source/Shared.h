@@ -50,7 +50,7 @@ inline const NoteDef& noteDef (int i)
 }
 
 constexpr int kPanN = 64;   // PANBOIII: efekt sesinin başından sonuna 64 noktalı pan eğrisi (-1 sol .. +1 sağ)
-constexpr int kNumKnobs = 14;   // efekt kartındaki kontrol sayısı (PluginEditor FxCard::k): her birine otomasyon eğrisi yazılabilir, bkz. curveOf
+constexpr int kNumKnobs = 17;   // efekt kartındaki kontrol sayısı (PluginEditor FxCard::k; 14..16 reverb baloncuğunda): her birine otomasyon eğrisi yazılabilir, bkz. curveOf
 
 struct Effect
 {
@@ -79,6 +79,7 @@ struct Effect
     bool scaleAuto = true;              // true: key kaynak sesten bulunur ve knob oraya çekilir (worker, detectKeys). Knob'a dokununca false
     float fanSmooth = 2.f;              // FAN geçiş süresi (ms): açık <-> kapalı yumuşatma
     float reverb = 0.f;                 // Stutter: tekrarlara reverb (0 = yok, 1 = tam)
+    float rvDecay = 0.5f, rvPre = 0.f, rvSize = 0.5f;   // Reverb baloncuğu: DECAY (0..1), PRE-DELAY (ms), SIZE (0..1), bkz. RvSpace
     int parent = 0;                     // yalnızca motor listesinde (flattenFx): alt efektin ana efektinin id'si, 0 = ana efekt
     std::vector<Effect> subs;           // EKLE ile bu efektin üstüne eklenenler (Fan hariç: o 'fan' alanlarında). Konum / uzunluk ana efektten gelir, bkz. flattenFx
 };
@@ -120,6 +121,9 @@ inline const ParamDef kDryWet { "Dry/Wet", 0.f, 100.f, 100.f, 1.f, "%" };
 inline const ParamDef kRevMode { "Mod", 0.f, 3.f, 0.f, 1.f };
 inline const ParamDef kPingPong { "Ping Pong", 0.f, 1.f, 0.f, 1.f };
 inline const ParamDef kReverb { "Reverb", 0.f, 100.f, 0.f, 1.f, "%" };
+inline const ParamDef kRvDecay { "Decay", 0.f, 100.f, 50.f, 1.f, "%" };
+inline const ParamDef kRvPre { "Pre-Delay", 0.f, 250.f, 0.f, 1.f, " ms" };
+inline const ParamDef kRvSize { "Size", 0.f, 100.f, 50.f, 1.f, "%" };
 inline const ParamDef kDark { "Karanlık", 0.f, 1.f, 0.f, 1.f };
 inline const ParamDef kTail { "Kuyruk", 0.f, 100.f, 50.f, 1.f, "%" };
 inline const ParamDef kRandom { "Humanize", 0.f, 100.f, 30.f, 1.f, "%" };
@@ -171,7 +175,7 @@ inline float wetGain (const float* c, float base, double x)
 inline float lvlGain (const float* c, double x) { const float v = curveAt (c, x); return v < 0.f ? 1.f + v : 1.f + 0.5f * v; }
 
 // Kontrol (knob) indeksine göre otomasyon eğrisi. İndeks = FxCard::k: 0..2 efektin kendi kontrolleri (sonuncusu Seviye), 3 FAN derinliği, 4 Pan, 5 Reverb modu,
-// 6 Dry/Wet, 7 Ping Pong, 8 FAN yumuşatma, 9 Stutter reverb, 10 Karanlık. Pan / Seviye / Dry-Wet eski alanlarında durur (eski projeler bozulmasın), gerisi ac'de.
+// 6 Dry/Wet, 7 Ping Pong, 8 FAN yumuşatma, 9 Reverb, 10 Karanlık, 11 Kuyruk, 12 Humanize, 13 Scale, 14 Decay, 15 Pre-Delay, 16 Size. Pan / Seviye / Dry-Wet eski alanlarında durur (eski projeler bozulmasın), gerisi ac'de.
 inline const float* curveOf (const Effect& e, int ki)
 {
     if (ki == 4) return e.pan;
@@ -203,6 +207,9 @@ inline KnobRange knobRange (const Effect& e, int ki)
         case 11: return { e.tail, 0.f, 1.f };
         case 12: return { e.rnd, 0.f, 1.f };
         case 13: return { (float) e.scale, 0.f, 23.f };
+        case 14: return { e.rvDecay, 0.f, 1.f };
+        case 15: return { e.rvPre, 0.f, 250.f };
+        case 16: return { e.rvSize, 0.f, 1.f };
         default: { const int i = juce::jlimit (0, 2, ki); const auto& d = fxInfo (e.type).p[i]; return { e.p[i], d.mn, d.mx }; }
     }
 }

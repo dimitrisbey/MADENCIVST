@@ -10,7 +10,7 @@ inline bool sameFx (const Effect& a, const Effect& b)
     return a.id == b.id && a.type == b.type && a.start == b.start && a.length == b.length && std::equal (a.p, a.p + 3, b.p)
         && a.div == b.div && a.muted == b.muted && a.fan == b.fan && a.fanDiv == b.fanDiv && a.fanDepth == b.fanDepth
         && a.panPos == b.panPos && a.dark == b.dark && a.fadeIn == b.fadeIn && a.fadeOut == b.fadeOut && a.fadeInC == b.fadeInC && a.fadeOutC == b.fadeOutC && a.wet == b.wet
-        && a.pingPong == b.pingPong && a.mode == b.mode && a.fanSmooth == b.fanSmooth && a.reverb == b.reverb
+        && a.pingPong == b.pingPong && a.mode == b.mode && a.fanSmooth == b.fanSmooth && a.reverb == b.reverb && a.rvDecay == b.rvDecay && a.rvPre == b.rvPre && a.rvSize == b.rvSize
         && a.tail == b.tail && a.rnd == b.rnd && a.scale == b.scale
         && a.subs.size() == b.subs.size() && std::equal (a.subs.begin(), a.subs.end(), b.subs.begin(), [] (const Effect& x, const Effect& y) { return sameFx (x, y); }) && eq (a.lvl, b.lvl) && eq (a.pan, b.pan) && eq (a.wc, b.wc)
         && std::equal (&a.ac[0][0], &a.ac[0][0] + kNumKnobs * kPanN, &b.ac[0][0]);

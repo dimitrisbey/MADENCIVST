@@ -123,7 +123,8 @@ public:
     juce::Colour accent { Pal::faint };
     int levelIdx = -1;               // k[] içinde Seviye'nin indeksi (efekte göre 0..2), yoksa -1
     juce::Label title;
-    Knob k[kNumKnobs];               // 0..2 efektin kendi kontrolleri (sonuncusu Seviye), 3 FAN derinliği, 4 Pan, 5 Mod (reverb / telefon), 6 Dry/Wet, 7 Ping Pong, 8 FAN yumuşatma, 9 Reverb (her efekt), 10 Karanlık, 11 Kuyruk, 12 Humanize (Harmony), 13 Scale
+    static constexpr int kRvK = 14;  // k[14..16]: reverb baloncuğunun knob'ları (kartta durmaz, RvBubble gösterir)
+    Knob k[kNumKnobs];               // 0..2 efektin kendi kontrolleri (sonuncusu Seviye), 3 FAN derinliği, 4 Pan, 5 Mod (reverb / telefon), 6 Dry/Wet, 7 Ping Pong, 8 FAN yumuşatma, 9 Reverb (her efekt), 10 Karanlık, 11 Kuyruk, 12 Humanize (Harmony), 13 Scale, 14 Decay, 15 Pre-Delay, 16 Size
     ChipBar notes, fanNotes;         // Stutter / Delay hızı, FAN hızı
     CloseBtn close;
     juce::Rectangle<int> sep;        // sağ grubu ayıran çizgi
@@ -134,7 +135,7 @@ public:
         title.setInterceptsMouseClicks (false, false);
         for (auto* c : std::initializer_list<juce::Component*> { &title, &notes, &fanNotes, &close })
             addAndMakeVisible (c);
-        for (auto& kn : k) addChildComponent (kn);
+        for (int i = 0; i < kRvK; ++i) addChildComponent (k[i]);
     }
 
     // Pan, Dry/Wet, Seviye kartın en sağında, diğer kontrollerden dikey çizgiyle ayrılır
@@ -142,7 +143,7 @@ public:
 
     int wantedW() const
     {
-        int nl = 0, nr = 0; for (int i = 0; i < kNumKnobs; ++i) if (k[i].isVisible()) (isRight (i) ? nr : nl)++;
+        int nl = 0, nr = 0; for (int i = 0; i < kRvK; ++i) if (k[i].isVisible()) (isRight (i) ? nr : nl)++;
         const int chips = notes.isVisible() || fanNotes.isVisible() ? 470 : 0;
         return juce::jmax (chips, 2 * kPad + (nl + nr) * 94 - 10 + (nl > 0 && nr > 0 ? 18 : 0), 250);
     }
