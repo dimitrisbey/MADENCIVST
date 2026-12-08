@@ -162,7 +162,7 @@ namespace harmony
             for (int x = -7; x <= 7; ++x)
             {
                 const int e = (((d + x) - r) % 7 + 7) % 7;
-                if (x == 0 || ! (e == 0 || e == 2 || e == 4)) continue;
+                if (std::abs (x) < 2 || ! (e == 0 || e == 2 || e == 4)) continue;   // |x| < 2: lead'e 1-2 yarım ses yakın nota = sürekli beat (iptal gibi duyulur), hiç kullanılmaz
                 float sc = (float) std::abs (x - t[i]);
                 for (int k = 0; k < i; ++k) if (used[k] == x && t[k] != t[i]) sc += 3.f;   // aynı notaya iki farklı parça düşmesin
                 if (sc < bs) { bs = sc; best = x; }
@@ -339,7 +339,7 @@ namespace harmony
 
         // kare başına ses seviyesi: perdeli 1, perdesiz (ünsüz / nefes) 0.4. Sadece sesli harf taşıyan armoni robot gibi duyulur (gerçek koro ünsüzleri de söyler).
         // Geçişler yumuşatılır (10 ms'lik sert açma-kapama = kapı sesi / robot)
-        const float unvoicedGain = 0.4f;
+        const float unvoicedGain = 0.3f;   // perdesiz (ünsüz) kısım lead'in gecikmeli kopyası: kısık tutulur, lead'le tarak süzgeci yapmasın
         std::vector<float> vg ((size_t) F), vt ((size_t) F);
         for (int f = 0; f < F; ++f) vg[(size_t) f] = tr.f0[(size_t) f] > 0.f ? 1.f : unvoicedGain;
         for (int pass = 0; pass < 2; ++pass)
@@ -349,7 +349,7 @@ namespace harmony
         }
 
         // armoni seviyesi: tüm seslerin toplamı (Seviye 1.0'da) lead ile aynı RMS civarı. Seviye 1.5'te ~ +3.5 dB
-        const float smA = 1.f - std::exp (-1.f / 4.f), a0 = 1.1f / std::sqrt ((float) voices);
+        const float smA = 1.f - std::exp (-1.f / 4.f), a0 = 1.3f / std::sqrt ((float) voices);
         // formant: perdeyi kısmen izler (fizyolojik: kadın/erkek farkı ~ perde farkının %25-35'i). Lead zaten tizse (>250 Hz) yukarı formant payı azalır (cüce / sincap sesi olmasın),
         // aşağı yönde daha az iner (mağara sesi olmasın)
         const float kUp = 0.34f - 0.16f * juce::jlimit (0.f, 1.f, (med - 130.f) / 180.f), kDn = 0.26f;
@@ -358,7 +358,7 @@ namespace harmony
         for (int v = 0; v < voices; ++v)
         {
             const auto u = (std::uint32_t) v;
-            const float detune = (hash01 (u, 2) * 2.f - 1.f) * (3.f + 10.f * human) / 1200.f;
+            const float detune = (hash01 (u, 2) * 2.f - 1.f) * (2.f + 8.f * human) / 1200.f;
             const float fsVar = 1.f + (hash01 (u, 7) * 2.f - 1.f) * (0.015f + 0.025f * human);
             // her sesin vibratosu lead'inkinden farklı derinlik / faz taşır (hepsi aynı vibratoyla = kilitli, yapay)
             const float sv = 0.5f + 0.5f * human, va = 1.f + (hash01 (u, 5) * 2.f - 1.f) * 0.5f * sv;
@@ -413,10 +413,13 @@ namespace harmony
             const double tw = juce::MathConstants<double>::twoPi * (0.6 + 1.4 * (double) hash01 (u, 13)) / sr;
             double ts2 = std::sin (6.2831853 * (double) hash01 (u, 14)), tc2 = std::cos (6.2831853 * (double) hash01 (u, 14));
             const double trs = std::sin (tw), trc = std::cos (tw);
+            // Gecikme yavaşça salınır (chorus gibi): sabit gecikme lead ile ve ses-ses arasında SABİT tarak süzgeci / faz iptali yapar, salınım bu çentikleri sürekli kaydırıp toplamı güçlü ve dolgun tutar.
+            // Tepe perde sapması ~3-9 cent (kulak koro (chorus) olarak duyar, kayma olarak değil)
+            const double dmod = (0.0004 + 0.0008 * (double) human) * sr, dw = juce::MathConstants<double>::twoPi * (0.25 + 0.45 * (double) hash01 (u, 15)) / sr, dph = 6.2831853 * (double) hash01 (u, 16);
             for (int i = 0; i < N; ++i)
             {
                 { const double nts = ts2 * trc + tc2 * trs; tc2 = tc2 * trc - ts2 * trs; ts2 = nts; }
-                const float s = hermite (y.data(), N, (double) i - dly) * lv * (1.f + 0.06f * human * (float) ts2);   // hafif genlik dalgalanması
+                const float s = hermite (y.data(), N, (double) i - dly - dmod * std::sin (dw * (double) i + dph)) * lv * (1.f + 0.06f * human * (float) ts2);   // hafif genlik dalgalanması
                 oL[(size_t) i] += s * gl;
                 oR[(size_t) i] += s * gr;
             }

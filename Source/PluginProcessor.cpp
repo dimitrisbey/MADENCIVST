@@ -173,12 +173,15 @@ void MadenciProcessor::allocDsp()
         }
     }
     for (auto& L : lanes)
+    {
         for (int c = 0; c < 2; ++c)
         {
             L->phn[c].prepare (sr); L->sphn[c].prepare (sr);
             for (auto& X : L->xfx) { X.brn[c].prepare (sr); X.wid.prepare (sr); }
-            L->dk1[c].set (false, 800.0, sr); L->dk2[c].set (false, 800.0, sr); L->sdk1[c].set (false, 800.0, sr); L->sdk2[c].set (false, 800.0, sr);
         }
+        L->dk.prepare (sr); L->sdk.prepare (sr);
+    }
+
     for (auto& L : lanes) for (auto& S : L->rvs) S.rv.prepare (sr);   // bellek burada ayrılır, audio thread'de değil
     resetDsp();
     ringsReady.store (true, std::memory_order_release);
@@ -192,7 +195,8 @@ void MadenciProcessor::resetDsp()
         for (auto& p : L->sps) p.reset();
         L->thickId = L->sthickId = -1;
         for (auto& S : L->rvs) { S.id = 0; S.fed = false; S.in[0] = S.in[1] = 0.f; S.rv.reset(); }
-        for (int c = 0; c < 2; ++c) { L->phn[c].reset(); L->dk1[c].reset(); L->dk2[c].reset(); L->sphn[c].reset(); L->sdk1[c].reset(); L->sdk2[c].reset(); }
+        for (int c = 0; c < 2; ++c) { L->phn[c].reset(); L->sphn[c].reset(); }
+        L->dk.reset(); L->sdk.reset(); L->teq.reset(); L->steq.reset();
         L->phoneOn = L->darkOn = L->sphoneOn = L->sdarkOn = false;
         for (auto& X : L->xfx) X.on[0] = X.on[1] = false;
     }
@@ -912,9 +916,11 @@ void MadenciProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
                 {
                     auto* PS = v.sub ? L.sps : L.ps; int& tid = v.sub ? L.sthickId : L.thickId;
                     (v.sub ? stAct : tAct) = true;
-                    if (e.id != tid) { tid = e.id; PS[0].reset(); PS[1].reset(); }
+                    auto& TE = v.sub ? L.steq : L.teq;
+                    if (e.id != tid) { tid = e.id; PS[0].reset(); PS[1].reset(); TE.reset(); }
                     const float ratio = v.aPitch ? std::pow (2.f, autoKnob (e, 0, ((double) tin - v.mod.a) * v.mod.invLen) / 12.f) : v.ratio;   // Pitch otomasyonu
                     pitchShift2 (PS[0], PS[1], xin[0], xin[1], (1.f - ratio) / thickWin, thickWin, s[0], s[1]);
+                    TE.setup (ratio, sr); TE.process (s[0], s[1]);
                     s[0] *= e.p[1]; s[1] *= e.p[1];
                     v.mod.apply (tin, s);
                     rvFeed (e, v.aRv, v.mod, s, v.mod.wet (tin));
@@ -927,6 +933,9 @@ void MadenciProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
                     const double xa = v.aReps || v.aPP || v.aDark ? ((double) tin - v.mod.a) * v.mod.invLen : 0.0;   // otomasyon konumu
                     const int reps = v.aReps ? delayRepsAt (e, bpm, xa) : v.reps;
                     const bool pp = v.aPP ? autoKnob (e, 7, xa) > 0.5f : v.pp, dk = v.aDark ? autoKnob (e, 10, xa) > 0.5f : e.dark;
+                    auto& D = v.sub ? L.sdk : L.dk; bool& dOn = v.sub ? L.sdarkOn : L.darkOn;
+                    const bool dkOn = dk || D.mix > 1e-3f;   // karanlık kapanırken 8 ms'lik geçiş bitene kadar süzgeç çalışır
+                    float ek[DarkBank::N][2] = {};           // yankı başına ses (karanlık: her biri kendi süzgecine girer)
                     if (RG[0].size() > 0)
                         for (int k = 1; k <= reps; ++k)
                         {
@@ -936,15 +945,23 @@ void MadenciProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
                             const float edge = (fo >= edgeN && fe >= edgeN) ? 1.f : juce::jmin (1.f, fo / edgeN, fe / edgeN);   // sadece 2 ms'lik kenarlarda bölme
                             const float g = (v.aReps ? e.p[1] * (float) (reps - k + 1) / (float) reps : v.g[k - 1]) * edge;
                             const size_t ri = (size_t) (src & L.ringMask);
-                            if (pp) d2[(k & 1) != 0 ? 0 : 1] += 0.5f * (RG[0][ri] + RG[1][ri]) * g;   // PING PONG: tek yankı sırayla sol, çift yankı sağ
-                            else for (int c = 0; c < 2; ++c) d2[c] += RG[c][ri] * g;
+                            float c2[2];
+                            if (pp) { const float m = 0.5f * (RG[0][ri] + RG[1][ri]) * g; c2[0] = (k & 1) != 0 ? m : 0.f; c2[1] = (k & 1) != 0 ? 0.f : m; }   // PING PONG: tek yankı sırayla sol, çift yankı sağ
+                            else { c2[0] = RG[0][ri] * g; c2[1] = RG[1][ri] * g; }
+                            d2[0] += c2[0]; d2[1] += c2[1];
+                            if (dkOn) { auto& q = ek[juce::jmin (k, DarkBank::N) - 1]; q[0] += c2[0]; q[1] += c2[1]; }
                         }
-                    if (dk)   // KARANLIK SES: yankılar alçak geçiren filtreden geçer
+                    if (dkOn)   // KARANLIK SES: her yankı bir öncekinden daha karanlık (bkz. DarkBank)
                     {
-                        auto* D1 = v.sub ? L.sdk1 : L.dk1; auto* D2 = v.sub ? L.sdk2 : L.dk2; bool& dOn = v.sub ? L.sdarkOn : L.darkOn;
                         (v.sub ? sdAct : dkAct) = true;
-                        if (! dOn) { for (int c = 0; c < 2; ++c) { D1[c].reset(); D2[c].reset(); } dOn = true; }
-                        for (int c = 0; c < 2; ++c) d2[c] = D2[c].process (D1[c].process (d2[c]));
+                        if (! dOn) { D.reset(); D.mix = dk ? 1.f : 0.f; dOn = true; }
+                        D.mix += ((dk ? 1.f : 0.f) - D.mix) * D.mixA;
+                        for (int c = 0; c < 2; ++c)
+                        {
+                            float f = 0.f;
+                            for (int k = 0; k < DarkBank::N; ++k) f += D.lp[k][c].process (ek[k][c]);
+                            d2[c] += D.mix * (D.post (c, f) - d2[c]);
+                        }
                     }
                     v.mod.apply (tin, d2);
                     rvFeed (e, v.aRv, v.mod, d2, v.mod.wet (tin));
