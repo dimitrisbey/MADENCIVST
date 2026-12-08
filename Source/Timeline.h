@@ -615,8 +615,8 @@ public:
         if (const int ms = maxScroll (tracks); ms > 0)   // kaydırma çubuğu
         {
             const int vh = getHeight() - rulerH, th = juce::jmax (28, vh * vh / (vh + ms)), ty = rulerH + (int) ((long long) (vh - th) * scrollY / ms);
-            g.setColour (Pal::faint.withAlpha (0.55f));
-            g.fillRoundedRectangle ((float) getWidth() - 9.f, (float) ty, 6.f, (float) th, 3.f);
+            g.setColour (juce::Colours::white.withAlpha (sbDrag ? 0.32f : 0.16f));
+            g.fillRoundedRectangle ((float) getWidth() - 8.f, (float) ty, 4.f, (float) th, 2.f);
         }
 
         if (clip.getY() < rulerH) drawRuler (g);
@@ -660,12 +660,17 @@ public:
                     g.fillRect (px - 14.f, 0.f, 28.f, (float) getHeight());
                 }
             }
-            const juce::Colour playhead (0xffd0d0d5);   // açık gri
-            g.setColour (playhead.withAlpha (0.14f));
-            g.fillRect (px - 3.f, (float) rulerH, 6.f, (float) (getHeight() - rulerH));
-            g.setColour (playhead);
-            g.fillRect (px - 0.5f, 0.f, 1.f, (float) getHeight());
-            g.fillRoundedRectangle (px - 5.f, 1.f, 10.f, 12.f, 3.f);
+            const juce::Colour playhead (0xfff2f2f6);
+            juce::ColourGradient glow (Pal::accent.withAlpha (0.f), px - 9.f, 0.f, Pal::accent.withAlpha (0.f), px + 9.f, 0.f, false);   // çizginin iki yanında yumuşak ışıma
+            glow.addColour (0.5, Pal::accent.withAlpha (0.20f));
+            g.setGradientFill (glow);
+            g.fillRect (px - 9.f, (float) rulerH, 18.f, (float) (getHeight() - rulerH));
+            g.setColour (playhead.withAlpha (0.95f));
+            g.fillRect (px - 0.5f, 12.f, 1.f, (float) (getHeight() - 12));
+            juce::Path flag;   // bayrak: yuvarlak gövde + aşağı bakan uç
+            flag.addRoundedRectangle (px - 6.f, 2.f, 12.f, 10.f, 3.f);
+            flag.startNewSubPath (px - 4.f, 10.f); flag.lineTo (px + 4.f, 10.f); flag.lineTo (px, 16.f); flag.closeSubPath();
+            g.fillPath (flag);
         }
 
     }
@@ -1885,28 +1890,31 @@ private:
 
     void drawRuler (juce::Graphics& g)
     {
-        g.setColour (Pal::panel);
+        g.setGradientFill (juce::ColourGradient (Pal::panel.brighter (0.07f), 0.f, 0.f, Pal::panel, 0.f, (float) rulerH, false));
         g.fillRect (0, 0, getWidth(), rulerH);
-        g.setColour (Pal::line);
-        g.drawHorizontalLine (rulerH - 1, 0.f, (float) getWidth());
+        g.setColour (juce::Colours::white.withAlpha (0.06f));
+        g.fillRect (0, rulerH - 1, getWidth(), 1);
 
         juce::Graphics::ScopedSaveState ss (g);
         g.reduceClipRegion (headerW, 0, getWidth() - headerW, rulerH);
 
+        // imleç şeridi gibi dar çizimlerde yalnızca görünen aralığın tikleri / yazıları çizilir
+        const auto clip = g.getClipBounds();
         const double step = rulerStep();
         g.setFont (rulerFont());
-        for (double t = std::floor (viewStart / step) * step; timeToX (t) < getWidth(); t += step)
+        const float base = (float) rulerH - 1.f;
+        for (double t = std::floor (xToTime ((double) clip.getX() - 80.0) / step) * step; timeToX (t) < clip.getRight() + 1; t += step)
         {
             const int x = (int) timeToX (t);
-            g.setColour (Pal::faint);
-            g.drawVerticalLine (x, (float) rulerH - 9.f, (float) rulerH - 1.f);
+            if (x > clip.getRight() + 80) break;
+            g.setColour (juce::Colours::white.withAlpha (0.30f));
+            g.fillRect ((float) x, base - 9.f, 1.f, 9.f);
             for (int k = 1; k < 4; ++k)
             {
-                g.setColour (Pal::line.brighter (0.3f));
-                g.drawVerticalLine ((int) timeToX (t + step * k / 4.0), (float) rulerH - 4.f, (float) rulerH - 1.f);
+                g.setColour (juce::Colours::white.withAlpha (k == 2 ? 0.16f : 0.09f));
+                g.fillRect ((float) (int) timeToX (t + step * k / 4.0), base - (k == 2 ? 6.f : 4.f), 1.f, k == 2 ? 6.f : 4.f);
             }
-            g.setColour (Pal::dim);
-            if (x >= headerW) g.drawText (formatTime (t, step), x + 5, 4, 70, 14, juce::Justification::left, false);
+            if (x >= headerW) { g.setColour (Pal::dim); g.drawText (formatTime (t, step), x + 6, 4, 70, 14, juce::Justification::left, false); }
         }
     }
 
@@ -1929,32 +1937,33 @@ private:
     {
         const bool swell = gx < b.getX() - 1.f;
         const juce::Rectangle<float> area (gx, b.getY(), b.getRight() - gx, b.getHeight());
-        const auto fullVis = area.getSmallestIntegerContainer().getIntersection (lane).getIntersection (getLocalBounds());
-        const auto vis = fullVis.getIntersection (g.getClipBounds());   // viewport / clip culling
-        if (vis.isEmpty()) return;
-        const bool cacheable = vis == fullVis;
+        // Bileşik her zaman efektin görünen tamamı için üretilip önbelleğe alınır: imleç şeridi gibi dar çizimler artık her karede yeniden üretmez, yalnızca önbellekten basar
+        const auto vis = area.getSmallestIntegerContainer().getIntersection (lane).getIntersection (getLocalBounds());
+        if (vis.isEmpty() || ! vis.intersects (g.getClipBounds())) return;
 
         const double off = headerW - viewStart * pps;
         const int ti0 = juce::jmax (0, (int) std::floor ((vis.getX() - off) / kTilePx)), ti1 = juce::jmin (maxTile(), (int) std::floor ((vis.getRight() - 1 - off) / kTilePx));
 
         juce::uint64 key = 1469598103934665603ull;
-        for (float f : { b.getX(), b.getY(), b.getWidth(), b.getHeight(), gx, rad, al }) mix (key, fbits (f));
+        for (float f : { b.getX(), b.getY(), b.getWidth(), b.getHeight(), gx, rad }) mix (key, fbits (f));
         for (int v : { vis.getX(), vis.getY(), vis.getWidth(), vis.getHeight(), (int) c1.getARGB(), (int) c2.getARGB(), swell ? 1 : 0, (int) std::lround (off) })
             mix (key, (juce::uint64) (juce::uint32) v);
         for (int ti = ti0; ti <= ti1; ++ti) mix (key, tileFor (tr, ti, lane.getHeight(), false).hash);
 
         juce::Image comp;
-        if (cacheable)
         {
             auto it = glass.find (fxId);
             if (it != glass.end() && it->second.key == key) { it->second.gen = glassGen; comp = it->second.comp; }
         }
         if (comp.isNull())
         {
+            juce::Path shape; shape.addRoundedRectangle (b, rad);
+            if (swell) shape.addRectangle (gx, b.getY(), b.getX() + rad - gx, b.getHeight());   // birleşim: sol köşeler yuvarlanmaz
             comp = juce::Image (juce::Image::ARGB, vis.getWidth(), vis.getHeight(), true, juce::SoftwareImageType());
             {
                 juce::Graphics cg (comp);
                 cg.setOrigin (-vis.getPosition());
+                cg.reduceClipRegion (shape, {});   // şekil görüntüye pişer: basarken yol kırpması (her karede kenar tablosu) gerekmez
                 cg.setColour (Pal::lane.withAlpha (0.55f));   // buz: keskin waveform silikleşir
                 cg.fillRect (area);
                 cg.setOpacity (1.f);   // bulanık waveform lane dolgusunun alpha'sıyla (0.55) basılmasın
@@ -1979,19 +1988,13 @@ private:
                     for (int y = 0; y < bd.height; ++y) ((juce::PixelARGB*) bd.getPixelPointer (x, y))->multiplyAlpha (sm);
                 }
             }
-            if (cacheable)
-            {
-                if (glassPx > 6000000) { glass.clear(); glassPx = 0; }   // bellek tavanı (~24 MB)
-                auto& ge = glass[fxId];
-                glassPx -= (size_t) (ge.comp.getWidth() * ge.comp.getHeight());
-                ge.comp = comp; ge.key = key; ge.gen = glassGen;
-                glassPx += (size_t) (comp.getWidth() * comp.getHeight());
-            }
+            if (glassPx > 6000000) { glass.clear(); glassPx = 0; }   // bellek tavanı (~24 MB)
+            auto& ge = glass[fxId];
+            glassPx -= (size_t) (ge.comp.getWidth() * ge.comp.getHeight());
+            ge.comp = comp; ge.key = key; ge.gen = glassGen;
+            glassPx += (size_t) (comp.getWidth() * comp.getHeight());
         }
-        juce::Path shape; shape.addRoundedRectangle (b, rad);
-        if (swell) shape.addRectangle (gx, b.getY(), b.getX() + rad - gx, b.getHeight());   // birleşim: sol köşeler yuvarlanmaz
         juce::Graphics::ScopedSaveState ss (g);
-        g.reduceClipRegion (shape, {});
         g.setOpacity (al);
         g.drawImageAt (comp, vis.getX(), vis.getY());
     }
@@ -2042,15 +2045,26 @@ private:
         if (drawHead)
         {
         const bool dragged = dragMode == 4 && tr == dragTrack;   // sürüklenen kanal belirgin
-        if (tint)   // track bilgisi: soldan renk, sağa doğru siyaha gradient
-        {
-            const auto c0 = dragged ? tc.brighter (0.25f) : tc;
-            g.setGradientFill (juce::ColourGradient (c0, (float) head.getX(), 0.f, c0.interpolatedWith (juce::Colours::black, 0.78f), (float) head.getRight(), 0.f, false));
-        }
-        else g.setColour (dragged ? Pal::card : Pal::panel);
+        g.setColour (Pal::bg);   // başlık zemini: kartların altındaki koyu yüzey
         g.fillRect (head);
-        g.setColour (Pal::line);
-        g.drawVerticalLine (head.getRight() - 1, (float) head.getY(), (float) head.getBottom());
+        g.setGradientFill (juce::ColourGradient ((dragged ? Pal::card : Pal::panel).brighter (0.06f), 0.f, (float) head.getY(), dragged ? Pal::card : Pal::panel, 0.f, (float) head.getBottom(), false));   // kartın dolgusu (aşağıda)
+        const auto hc = head.toFloat().reduced (4.f, 4.f);   // kart: zemin (bg) üzerinde yüzer, çizgi yok
+        juce::Path card; card.addRoundedRectangle (hc, 14.f);
+        {
+            juce::Graphics::ScopedSaveState hs (g);
+            g.reduceClipRegion (card, {});
+            if (tint)   // track bilgisi: soldan renk, sağa doğru koyulaşan gradient
+            {
+                const auto c0 = dragged ? tc.brighter (0.25f) : tc;
+                g.setGradientFill (juce::ColourGradient (c0, hc.getX(), 0.f, c0.interpolatedWith (juce::Colours::black, 0.78f), hc.getRight(), 0.f, false));
+            }
+            g.fillRect (hc);
+            g.setGradientFill (juce::ColourGradient (juce::Colours::white.withAlpha (0.07f), 0.f, hc.getY(), juce::Colours::white.withAlpha (0.f), 0.f, hc.getY() + 40.f, false));   // üst parlama
+            g.fillRect (hc);
+        }
+        g.setColour (dragged ? Pal::accent.withAlpha (0.8f) : juce::Colours::white.withAlpha (0.07f));
+        g.drawRoundedRectangle (hc.reduced (0.5f), 13.5f, 1.f);
+        if (own && ! tint) { g.setColour (Pal::wave.withAlpha (0.22f)); g.fillEllipse ((float) head.getX() + 11.f, (float) head.getY() + 13.f, 13.f, 13.f); }   // aktif track: nokta ışıması
         g.setColour (tint ? ink.withAlpha (0.85f) : own ? Pal::wave : Pal::faint);
         g.fillEllipse ((float) head.getX() + 14.f, (float) head.getY() + 16.f, 7.f, 7.f);
         g.setColour (tint ? ink : own ? Pal::text : Pal::dim);
@@ -2085,8 +2099,10 @@ private:
             g.setGradientFill (juce::ColourGradient (laneCol.interpolatedWith (tc, 0.30f), (float) r.getX(), 0.f, laneCol.interpolatedWith (tc, 0.03f), (float) r.getRight(), 0.f, false));
         else g.setColour (laneCol);
         g.fillRect (r);
-        g.setColour (Pal::line);
-        g.drawHorizontalLine (r.getBottom() - 1, 0.f, (float) getWidth());
+        g.setGradientFill (juce::ColourGradient (juce::Colours::black.withAlpha (0.22f), 0.f, (float) r.getY(), juce::Colours::black.withAlpha (0.f), 0.f, (float) r.getY() + 7.f, false));   // içe gömük his
+        g.fillRect (r.withHeight (7));
+        g.setColour (juce::Colours::white.withAlpha (0.05f));
+        g.fillRect (0, r.getBottom() - 1, getWidth(), 1);
 
         juce::Graphics::ScopedSaveState ss (g);
         g.reduceClipRegion (r);

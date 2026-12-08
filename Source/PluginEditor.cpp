@@ -273,6 +273,7 @@ MadenciEditor::MadenciEditor (MadenciProcessor& p)
     : AudioProcessorEditor (&p), proc (p), timeline (p.state)
 {
     setLookAndFeel (&look);
+    setOpaque (true);   // paint() tüm alanı doldurur: pencere altındaki yüzeyle birleştirme / gereksiz çizim yok
     {   // loopMIDI portu otomatik seçilir; bulunamazsa son kullanılan çıkış
         auto& hs = HostSeek::get();
         if (! hs.isOpen())
@@ -285,6 +286,7 @@ MadenciEditor::MadenciEditor (MadenciProcessor& p)
     // transport
     prevBtn.icon = Icon::prev();  prevBtn.setTooltip (TR ("Başa dön (Home)"));
     playBtn.icon = Icon::play();  playBtn.setTooltip (TR ("Oynat / durdur (Boşluk)"));
+    playBtn.accentFill = true;
     loopBtn.icon = Icon::loop();  loopBtn.setTooltip (TR ("Seçili alanı (yoksa seçili efekti) döngüye al"));
     loopBtn.setClickingTogglesState (true);
     prevBtn.onClick = [this] { timeline.seekTo (0.0); };
@@ -305,7 +307,7 @@ MadenciEditor::MadenciEditor (MadenciProcessor& p)
     spaceHookAdd (*this);
 
     timeLabel.setFont (monoFont (16.f));
-    timeLabel.setJustificationType (juce::Justification::centredLeft);
+    timeLabel.setJustificationType (juce::Justification::centred);
     addAndMakeVisible (timeLabel);
 
     colourBtn.setTooltip (TR ("Track renkleri (DAW'daki renkler). Sol tık: aç / kapat, sağ tık: Kapalı / Tam / Kısmi"));
@@ -767,7 +769,11 @@ void MadenciEditor::timerCallback()
     timeLabel.setText (juce::String (ts / 60) + ":" + juce::String::formatted ("%02d", ts % 60), juce::dontSendNotification);
 
     const bool pl = timeline.isPlayingNow();
-    if (pl != wasPlaying) { wasPlaying = pl; playBtn.icon = pl ? Icon::stop() : Icon::play(); playBtn.repaint(); }
+    if (pl != wasPlaying)
+    {
+        wasPlaying = pl; playBtn.icon = pl ? Icon::stop() : Icon::play(); playBtn.repaint();
+        timeLabel.setColour (juce::Label::textColourId, pl ? Pal::accent.brighter (0.45f) : Pal::text);   // çalarken süre vurgu renginde
+    }
 
     const auto now = juce::Time::getMillisecondCounter();
     auto s = timeline.jobText();
@@ -782,10 +788,20 @@ void MadenciEditor::paint (juce::Graphics& g)
 {
     g.fillAll (Pal::bg);
 
-    g.setColour (Pal::panel);
+    // üst bar: hafif yükseltilmiş yüzey, altta ince ışık çizgisi; kontroller cam kapsüllerin içinde
+    g.setGradientFill (juce::ColourGradient (Pal::panel.brighter (0.08f), 0.f, 0.f, Pal::panel, 0.f, (float) barR.getBottom(), false));
     g.fillRect (barR);
-    g.setColour (Pal::line);
-    g.drawHorizontalLine (barR.getBottom() - 1, 0.f, (float) getWidth());
+    g.setColour (juce::Colours::white.withAlpha (0.06f));
+    g.fillRect (0, barR.getBottom() - 1, getWidth(), 1);
+
+    for (const auto& c : { capA, capB, capC })
+    {
+        const auto r = c.toFloat();
+        g.setColour (c == capC ? juce::Colours::black.withAlpha (0.28f) : juce::Colours::white.withAlpha (0.045f));
+        g.fillRoundedRectangle (r, r.getHeight() * 0.5f);
+        g.setColour (juce::Colours::white.withAlpha (c == capC ? 0.05f : 0.08f));
+        g.drawRoundedRectangle (r.reduced (0.5f), r.getHeight() * 0.5f - 0.5f, 1.f);
+    }
 
     // logo: sadece yazı, gömülü LEVIBRUSH fontu
     static const juce::Typeface::Ptr tf = juce::Typeface::createSystemTypefaceFor (BinaryData::LEVIBRUSH_ttf, BinaryData::LEVIBRUSH_ttfSize);
@@ -800,17 +816,19 @@ void MadenciEditor::resized()
     barR = a.removeFromTop (56);
     auto top = barR.reduced (16, 11);
     top.removeFromLeft (150 + 24);
-    prevBtn.setBounds (top.removeFromLeft (34));
-    top.removeFromLeft (4);
-    playBtn.setBounds (top.removeFromLeft (38));
-    top.removeFromLeft (4);
-    loopBtn.setBounds (top.removeFromLeft (34));
-    top.removeFromLeft (12);
-    undoBtn.setBounds (top.removeFromLeft (34));
-    top.removeFromLeft (4);
-    redoBtn.setBounds (top.removeFromLeft (34));
-    top.removeFromLeft (12);
-    timeLabel.setBounds (top.removeFromLeft (60));
+
+    // transport kapsülü: geri sar · oynat (daire) · döngü
+    auto x = top.getX();
+    auto place = [&] (juce::Component& c, int w) { c.setBounds (x, top.getY(), w, top.getHeight()); x += w; };
+    place (prevBtn, 34); x += 2; place (playBtn, 38); x += 2; place (loopBtn, 34);
+    capA = juce::Rectangle<int> (top.getX(), top.getY(), x - top.getX(), top.getHeight()).expanded (4, 2);
+    x += 14;
+    const int hx = x;
+    place (undoBtn, 34); x += 2; place (redoBtn, 34);
+    capB = juce::Rectangle<int> (hx, top.getY(), x - hx, top.getHeight()).expanded (4, 2);
+    x += 14;
+    capC = juce::Rectangle<int> (x, top.getY() - 2, 84, top.getHeight() + 4);
+    timeLabel.setBounds (capC);
 
     scanBtn.setBounds (top.removeFromRight (70));
     top.removeFromRight (6);
@@ -819,7 +837,8 @@ void MadenciEditor::resized()
     colourBtn.setBounds (top.removeFromRight (34));
     top.removeFromRight (4);
 
-    status.setBounds (460, 11, juce::jmax (0, getWidth() - 460 - 16 - 70 - 6 - 34 - 4 - 34 - 8), 34);
+    const int sx = capC.getRight() + 16;
+    status.setBounds (sx, 11, juce::jmax (0, top.getRight() - 8 - sx), 34);
 
     timeline.setBounds (a);
     panel.setArea (timeline.getLocalBounds());

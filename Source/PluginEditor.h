@@ -15,10 +15,11 @@ struct ChipBar : juce::Component
 
     void paint (juce::Graphics& g) override
     {
+        static const juce::Font labelFont = uiFont (11.f, true).withExtraKerningFactor (0.06f), chipFont = uiFont (12.f, true);
         if (label.isNotEmpty())
         {
             g.setColour (Pal::dim);
-            g.setFont (uiFont (11.f, true).withExtraKerningFactor (0.06f));
+            g.setFont (labelFont);
             g.drawText (label, getLocalBounds().withWidth (44), juce::Justification::centredLeft, false);
         }
         const auto c = chips();
@@ -31,7 +32,7 @@ struct ChipBar : juce::Component
             else g.setColour (juce::Colours::white.withAlpha (0.06f));
             g.fillRoundedRectangle (r, 9.f);
             g.setColour (on ? Pal::bg : Pal::dim);
-            g.setFont (uiFont (12.f, true));
+            g.setFont (chipFont);
             g.drawText (items[i], r.toNearestInt(), juce::Justification::centred);
         }
     }
@@ -128,6 +129,7 @@ public:
     ChipBar notes, fanNotes;         // Stutter / Delay hızı, FAN hızı
     CloseBtn close;
     juce::Rectangle<int> sep;        // sağ grubu ayıran çizgi
+    juce::Image shadow;              // paint(): gölge önbelleği (kart boyutuyla birlikte yenilenir)
 
     FxCard()
     {
@@ -156,9 +158,15 @@ public:
         const auto c = body().toFloat();
         constexpr float R = 22.f;
         juce::Path p; p.addRoundedRectangle (c, R);
-        // derinlik: geniş ortam gölgesi + sıkı temas gölgesi
-        juce::DropShadow (juce::Colours::black.withAlpha (0.50f), 22, { 0, 12 }).drawForPath (g, p);
-        juce::DropShadow (juce::Colours::black.withAlpha (0.32f), 5, { 0, 2 }).drawForPath (g, p);
+        // derinlik: geniş ortam gölgesi + sıkı temas gölgesi. Bulanıklaştırma pahalı (her knob / kayma karesinde yeniden çizilirdi): boyut değişince bir kez üretilir
+        if (shadow.isNull() || shadow.getWidth() != getWidth() || shadow.getHeight() != getHeight())
+        {
+            shadow = juce::Image (juce::Image::ARGB, getWidth(), getHeight(), true);
+            juce::Graphics sg (shadow);
+            juce::DropShadow (juce::Colours::black.withAlpha (0.50f), 22, { 0, 12 }).drawForPath (sg, p);
+            juce::DropShadow (juce::Colours::black.withAlpha (0.32f), 5, { 0, 2 }).drawForPath (sg, p);
+        }
+        g.drawImageAt (shadow, 0, 0);
 
         juce::Graphics::ScopedSaveState ss (g);
         g.reduceClipRegion (p, {});
@@ -241,6 +249,7 @@ public:
             cards.push_back (std::make_unique<FxCard>());
             cards.back()->close.onClick = [this, idx] { if (onClose) onClose (idx); };
             addChildComponent (*cards.back());
+            if (isTimerRunning()) cards.back()->setBufferedToImage (true);
             cx.push_back (1e6f); al.push_back (0.f); tx.push_back (0.f);   // 1e6: henüz yerleşmedi, sağdan kayarak gelir
         }
         while ((int) cards.size() > n) { cards.pop_back(); cx.pop_back(); al.pop_back(); tx.pop_back(); }
@@ -255,10 +264,11 @@ public:
     {
         for (auto& c : cards) c->setSize (c->wantedW() + 2 * FxCard::kS, c->wantedH() + 2 * FxCard::kS);
         for (auto& c : cards) c->resized();
-        arrange(); if (isVisible()) startTimerHz (60); repaint();
+        arrange(); if (isVisible()) { buffer (true); startTimerHz (60); } repaint();
     }
 
 private:
+    void buffer (bool on) { for (auto& c : cards) c->setBufferedToImage (on); }   // kayarken kart bir kez çizilip her karede yalnızca basılır
     static constexpr int kMargin = 14, kGap = 10, kNotch = 18, kOff = 40;
     Notch leftN, rightN;
     std::vector<float> cx, al, tx;   // kartın şimdiki x'i / opaklığı / hedef x'i (panel koordinatı, görünen gövdenin sol kenarı)
@@ -296,7 +306,7 @@ private:
     {
         newLast = juce::jlimit (0, juce::jmax (0, (int) cards.size() - 1), newLast);
         if (newLast == last) return;
-        last = newLast; arrange(); lastTick = nowMs(); startTimerHz (60);
+        last = newLast; arrange(); lastTick = nowMs(); buffer (true); startTimerHz (60);
     }
 
     void go (bool in)
@@ -312,7 +322,7 @@ private:
             for (size_t i = 0; i < cx.size(); ++i) { cx[i] = (float) (getWidth() - kMargin) + (float) kOff; al[i] = 0.f; }
         }
         else arrange();
-        lastTick = nowMs(); startTimerHz (60);
+        lastTick = nowMs(); buffer (true); startTimerHz (60);
     }
 
     void place()
@@ -356,7 +366,7 @@ private:
             else moving = true;
         }
         place();
-        if (! moving) { stopTimer(); if (! open) setVisible (false); }
+        if (! moving) { stopTimer(); buffer (false); if (! open) setVisible (false); }
     }
 };
 
@@ -401,7 +411,7 @@ private:
     juce::Rectangle<int> savedRect;
    #endif
     juce::Label timeLabel, status;
-    juce::Rectangle<int> barR;
+    juce::Rectangle<int> barR, capA, capB, capC;   // üst bar: transport / geçmiş / zaman kapsülleri
     juce::String toastText;
     juce::uint32 toastUntil = 0;
     bool wasPlaying = false;

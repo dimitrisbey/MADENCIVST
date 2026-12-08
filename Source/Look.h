@@ -4,12 +4,12 @@
 
 namespace Pal
 {
-    inline const juce::Colour bg     { 0xff151517 };
-    inline const juce::Colour panel  { 0xff1f1f21 };
-    inline const juce::Colour lane   { 0xff18181a };
+    inline const juce::Colour bg     { 0xff0e0f12 };
+    inline const juce::Colour panel  { 0xff17181c };
+    inline const juce::Colour lane   { 0xff121316 };
     inline const juce::Colour card   { 0xff2a2a2d };
     inline const juce::Colour field  { 0xff353538 };
-    inline const juce::Colour line   { 0xff343437 };
+    inline const juce::Colour line   { 0xff2c2d33 };
     inline const juce::Colour text   { 0xfff5f5f7 };
     inline const juce::Colour dim    { 0xff98989f };
     inline const juce::Colour faint  { 0xff5a5a5f };
@@ -289,15 +289,28 @@ namespace Icon { inline juce::Path fx (int t) { return t == ReverseReverb ? swel
 struct IconButton : juce::Button
 {
     juce::Path icon;
+    bool accentFill = false;   // Play: vurgu renginde dolu daire
     IconButton() : juce::Button ({}) {}
     void paintButton (juce::Graphics& g, bool over, bool down) override
     {
         auto r = getLocalBounds().toFloat().reduced (1.f);
         const bool on = getToggleState();
+        if (accentFill)
+        {
+            const auto c = r.withSizeKeepingCentre (juce::jmin (r.getWidth(), r.getHeight()), juce::jmin (r.getWidth(), r.getHeight()));
+            const auto a = down ? Pal::accent.darker (0.1f) : over ? Pal::accent.brighter (0.2f) : Pal::accent;
+            g.setGradientFill (juce::ColourGradient (a.brighter (0.22f), 0.f, c.getY(), a.darker (0.12f), 0.f, c.getBottom(), false));
+            g.fillEllipse (c);
+            g.setColour (juce::Colours::white.withAlpha (0.22f));
+            g.drawEllipse (c.reduced (0.5f), 1.f);
+            g.setColour (juce::Colours::white);
+            g.fillPath (icon, icon.getTransformToScaleToFit (c.reduced (c.getWidth() * 0.27f), true));
+            return;
+        }
         if (on || over || down)
         {
             g.setColour (on ? Pal::accent.withAlpha (0.22f) : Pal::text.withAlpha (down ? 0.13f : 0.07f));
-            g.fillRoundedRectangle (r, 9.f);
+            g.fillRoundedRectangle (r, juce::jmin (12.f, r.getHeight() * 0.5f));
         }
         g.setColour (! isEnabled() ? Pal::faint : on ? Pal::accent.brighter (0.45f) : Pal::text.withAlpha (over ? 1.f : 0.8f));
         g.fillPath (icon, icon.getTransformToScaleToFit (r.reduced (r.getWidth() * 0.22f), true));
@@ -378,20 +391,24 @@ struct MadenciLook : juce::LookAndFeel_V4
         g.drawText (b.getButtonText(), r.withTrimmedLeft (sw + 8.f).toNearestInt(), juce::Justification::centredLeft, true);
     }
 
-    // "primary" özelliği olan buton dolgulu (vurgu rengi), diğerleri hayalet
+    // "primary" özelliği olan buton dolgulu (vurgu rengi, üstten ışıklı hap), diğerleri hayalet
     void drawButtonBackground (juce::Graphics& g, juce::Button& b, const juce::Colour& c, bool over, bool down) override
     {
         auto r = b.getLocalBounds().toFloat().reduced (0.5f);
+        const float rad = juce::jmin (r.getHeight() * 0.5f, 17.f);
         if (b.getProperties()["primary"])
         {
-            g.setColour (down ? Pal::accent.darker (0.15f) : over ? Pal::accent.brighter (0.12f) : Pal::accent);
-            g.fillRoundedRectangle (r, 9.f);
+            const auto a = down ? Pal::accent.darker (0.15f) : over ? Pal::accent.brighter (0.12f) : Pal::accent;
+            g.setGradientFill (juce::ColourGradient (a.brighter (0.18f), 0.f, r.getY(), a.darker (0.1f), 0.f, r.getBottom(), false));
+            g.fillRoundedRectangle (r, rad);
+            g.setColour (juce::Colours::white.withAlpha (0.2f));
+            g.drawRoundedRectangle (r, rad, 1.f);
             return;
         }
-        g.setColour (down ? Pal::text.withAlpha (0.12f) : over ? Pal::text.withAlpha (0.07f) : juce::Colours::transparentBlack);
-        g.fillRoundedRectangle (r, 9.f);
-        g.setColour (Pal::line.brighter (0.15f));
-        g.drawRoundedRectangle (r, 9.f, 1.f);
+        g.setColour (down ? Pal::text.withAlpha (0.12f) : over ? Pal::text.withAlpha (0.07f) : Pal::text.withAlpha (0.03f));
+        g.fillRoundedRectangle (r, rad);
+        g.setColour (juce::Colours::white.withAlpha (0.09f));
+        g.drawRoundedRectangle (r, rad, 1.f);
         juce::ignoreUnused (c);
     }
 
@@ -556,10 +573,18 @@ struct Knob : juce::Slider, private juce::Timer
             g.strokePath (val, stroke (3.f));
         }
 
-        // gövde: gölgeli, üstten ışık alan yüzey
+        // gövde: gölgeli, üstten ışık alan yüzey (gölge bulanıklaştırması pahalı: boyut değişmedikçe bir kez üretilir)
         const auto face = k.reduced (9.f);
-        juce::Path fp; fp.addEllipse (face);
-        juce::DropShadow (juce::Colours::black.withAlpha (0.6f), 10, { 0, 4 }).drawForPath (g, fp);
+        const int fd = juce::roundToInt (face.getWidth());
+        if (shadow.isNull() || shadowD != fd)
+        {
+            shadowD = fd;
+            shadow = juce::Image (juce::Image::ARGB, fd + 2 * kShM, fd + 2 * kShM, true);
+            juce::Graphics sg (shadow);
+            juce::Path sp; sp.addEllipse ((float) kShM, (float) kShM, (float) fd, (float) fd);
+            juce::DropShadow (juce::Colours::black.withAlpha (0.6f), 10, { 0, 4 }).drawForPath (sg, sp);
+        }
+        g.drawImageAt (shadow, juce::roundToInt (face.getX()) - kShM, juce::roundToInt (face.getY()) - kShM);
         g.setGradientFill (juce::ColourGradient (Pal::field.brighter (hot ? 0.5f : 0.36f), face.getCentreX(), face.getY(),
                                                  Pal::card.darker (0.5f), face.getCentreX(), face.getBottom(), false));
         g.fillEllipse (face);
@@ -583,14 +608,18 @@ struct Knob : juce::Slider, private juce::Timer
         }
 
         auto txt = b.withTop (k.getBottom() + 1.f).toNearestInt();
+        static const juce::Font valueFont = monoFont (12.f), nameFont = uiFont (11.5f).withExtraKerningFactor (0.02f);
         g.setColour (Pal::text);
-        g.setFont (monoFont (12.f));
+        g.setFont (valueFont);
         g.drawText (text (shown), txt.removeFromTop (15), juce::Justification::centred, false);
         g.setColour (Pal::dim);
-        g.setFont (uiFont (11.5f).withExtraKerningFactor (0.02f));
+        g.setFont (nameFont);
         g.drawText (name, txt, juce::Justification::centredTop, false);
     }
 
 private:
+    static constexpr int kShM = 16;   // gölge görüntüsünün yuvarlağın çevresindeki payı
     bool rightDown = false, toggleDown = false, wheelOpen = false;
+    juce::Image shadow;
+    int shadowD = 0;
 };
