@@ -76,21 +76,24 @@ struct Biquad   // 2. derece alçak / yüksek geçiren (Butterworth)
     float process (float x) { const float y = b0 * x + z1; z1 = b1 * x - a1 * y + z2; z2 = b2 * x - a2 * y; return y; }
 };
 
-// Telefon efekti, 4 karakter (Effect::mode): 0 PHONE, 1 RADIO, 2 WALKIE-TALKIE, 3 AMPLIFIER. Kanal başına bir zincir:
-// 2x yüksek geçiren, 2 tepe EQ, 2x alçak geçiren, asimetrik satürasyon (tanh), isteğe bağlı örnek tut-bırak (dijital hat) / bit azaltma, son alçak geçiren.
-//   PHONE: 320 Hz - 3.3 kHz, 1.4 kHz ahize tepesi, yumuşak karbon mikrofon satürasyonu
-//   RADIO: AM radyo, 220 Hz - 4.8 kHz, 2.2 kHz tepe, yumuşak satürasyon
-//   WALKIE: 450 Hz - 2.8 kHz, sert kırpma, 6 kHz hat + 6 bit
-//   AMP: kabin benzetimi, 110 Hz - 5.2 kHz, 110 Hz gövde + 3.2 kHz presence, ağır overdrive
+// Telefon efekti, 4 karakter (Effect::mode): 0 PHONE, 1 RADIO, 2 WALKIE-TALKIE, 3 AMPLIFIER. Kanal başına bir zincir, gürültü / bit azaltma / örnek tut-bırak YOK:
+// 4. derece yüksek geçiren -> ön tepe EQ -> dinamik (AGC / limiter / kapı) -> aşırı örneklenmiş doyum + alçak geçiren (harmonikler katlanıp cızırtı yapmaz) -> çıkış tepe EQ'leri.
+//   PHONE:  ahize hattı, 300 Hz - 3.4 kHz, 1 kHz genizsi ton, 2.4 kHz kulaklık tepesi, yumuşak AGC
+//   RADIO:  küçük AM radyo hoparlörü, 150 Hz - 4.5 kHz, 260 Hz kabin gövdesi, 1.7 kHz orta tepe, yayın limiter'i
+//   WALKIE: telsiz, 420 Hz - 2.9 kHz, sert limiter + simetrik kırpma (temiz, gürültüsüz)
+//   AMP:    vokal -> gitar amfisi: kapı, 90 Hz sıkı giriş + 900 Hz orta itme, 3 kat lamba doyumu (asimetrik), 4x12 kabin (120 Hz gövde, 2.8 kHz presence, 5.2 kHz 6. derece kesim)
 struct PhoneChain
 {
-    Biquad hp1, hp2, pk, pk2, lp1, lp2, post;
-    float hold = 0.f, hph = 0.f, step = 1.f, drive = 2.6f, bias = 0.18f, tb = 0.f, make = 0.95f, levels = 0.f, dc = 0.f;
-    int mode = -1;
+    Biquad hp1, hp2, plp, pk, pk2, pk3, lp1, lp2, lp3, post;   // hp / plp / pk: giriş; lp: aşırı örneklenmiş alan; pk2 / pk3 / post: çıkış
+    float env = 0.f, thr = 0.2f, ck = 0.5f, atk = 0.f, rel = 0.f, gateThr = 0.f;
+    float drive = 1.3f, inv = 1.f, bias = 0.1f, tb = 0.f, g2 = 0.f, b2 = 0.f, tb2 = 0.f, make = 1.f, dc = 0.f, prev = 0.f;
+    float hA = 0.f, lA = 0.f, h1 = 0.f, l1 = 0.f, h2 = 0.f;   // AMP: tek kutuplu bağlantı kondansatörü / ara kat süzgeçleri
+    int mode = -1, os = 4;
     double sr = 44100.0;
     void prepare (double s)
     {
         sr = s; mode = -1;
+        os = s <= 50000.0 ? 4 : s <= 100000.0 ? 2 : 1;
         setMode (0);
     }
     void setMode (int m)
@@ -98,48 +101,70 @@ struct PhoneChain
         m = juce::jlimit (0, 3, m);
         if (m == mode) return;
         mode = m;
-        pk2.flat();
-        levels = 0.f; step = 1.f;
+        const double s4 = sr * os;
+        auto tc = [this] (double ms) { return (float) (1.0 - std::exp (-1.0 / (0.001 * ms * sr))); };
+        plp.flat(); pk3.flat(); lp3.flat(); g2 = 0.f; gateThr = 0.f; ck = 1.f; b2 = tb2 = 0.f;
         switch (m)
         {
             case 1:   // radio
-                hp1.set (true, 220.0, sr); hp2.set (true, 220.0, sr); pk.setPeak (2200.0, 0.8, 4.0, sr);
-                lp1.set (false, 4800.0, sr); lp2.set (false, 4800.0, sr); post.set (false, 5200.0, sr);
-                drive = 1.6f; bias = 0.05f; make = 1.0f;
+                hp1.set (true, 150.0, sr); hp2.set (true, 150.0, sr); pk.setPeak (1700.0, 0.8, 3.5, sr);
+                lp1.set (false, 4500.0, s4); lp2.set (false, 4500.0, s4); pk2.setPeak (260.0, 1.4, 3.5, sr); pk3.setPeak (3200.0, 1.0, 1.5, sr); post.set (false, 5500.0, sr);
+                thr = 0.16f; ck = 0.85f; atk = tc (2.0); rel = tc (110.0); drive = 2.2f; bias = 0.05f; make = 1.6f;
                 break;
             case 2:   // walkie-talkie
-                hp1.set (true, 450.0, sr); hp2.set (true, 450.0, sr); pk.setPeak (1800.0, 1.2, 6.0, sr);
-                lp1.set (false, 2800.0, sr); lp2.set (false, 2800.0, sr); post.set (false, 3000.0, sr);
-                drive = 7.0f; bias = 0.0f; make = 0.85f; levels = 48.f;
-                step = (float) juce::jmin (1.0, 6000.0 / sr);
+                hp1.set (true, 420.0, sr); hp2.set (true, 420.0, sr); pk.setPeak (1500.0, 1.2, 5.0, sr);
+                lp1.set (false, 2900.0, s4); lp2.set (false, 2900.0, s4); pk2.setPeak (2300.0, 1.5, 3.0, sr); post.set (false, 3100.0, sr);
+                thr = 0.1f; atk = tc (1.0); rel = tc (80.0); drive = 4.0f; bias = 0.f; make = 3.0f;
                 break;
-            case 3:   // amplifier
-                hp1.set (true, 110.0, sr); hp2.set (true, 110.0, sr); pk.setPeak (110.0, 1.2, 4.0, sr); pk2.setPeak (3200.0, 1.0, 4.0, sr);
-                lp1.set (false, 5200.0, sr); lp2.set (false, 5200.0, sr); post.set (false, 6500.0, sr);
-                drive = 5.0f; bias = 0.1f; make = 0.6f;
+            case 3:   // amplifier (gitar amfisi + 4x12 kabin)
+                hp1.set (true, 90.0, sr); hp2.flat(); plp.set (false, 5500.0, sr); pk.setPeak (900.0, 0.8, 5.0, sr);
+                lp1.set (false, 5200.0, s4); lp2.set (false, 5200.0, s4); lp3.set (false, 5200.0, s4);
+                pk2.setPeak (120.0, 1.1, 3.5, sr); pk3.setPeak (2800.0, 1.1, 4.0, sr); post.set (false, 7000.0, sr);
+                gateThr = 0.004f; atk = tc (1.0); rel = tc (100.0);
+                drive = 10.f; bias = 0.25f; g2 = 4.f; b2 = 0.15f; make = 0.3f;
+                hA = (float) (1.0 - std::exp (-juce::MathConstants<double>::twoPi * 90.0 / s4)); lA = (float) (1.0 - std::exp (-juce::MathConstants<double>::twoPi * 5000.0 / s4));
                 break;
             default:  // phone
-                hp1.set (true, 320.0, sr); hp2.set (true, 320.0, sr); pk.setPeak (1400.0, 0.9, 5.0, sr);
-                lp1.set (false, 3300.0, sr); lp2.set (false, 3300.0, sr); post.set (false, 3600.0, sr);
-                drive = 1.5f; bias = 0.12f; make = 1.0f;   // yumuşak karbon mikrofon; tut-bırak yok (örtüşme cızırtısı yapıyordu)
+                hp1.set (true, 300.0, sr); hp2.set (true, 300.0, sr); pk.setPeak (1000.0, 0.9, 3.0, sr);
+                lp1.set (false, 3400.0, s4); lp2.set (false, 3400.0, s4); pk2.setPeak (2400.0, 1.2, 3.0, sr); post.set (false, 3800.0, sr);
+                thr = 0.22f; ck = 0.5f; atk = tc (4.0); rel = tc (180.0); drive = 1.3f; bias = 0.1f; make = 1.15f;
                 break;
         }
-        tb = std::tanh (bias);
+        inv = m == 3 ? 1.f : 1.f / drive;   // AMP dışında küçük sinyal kazancı 1: doyum sadece tepeleri yumuşatır
+        tb = std::tanh (bias); tb2 = std::tanh (b2);
     }
-    void reset() { hp1.reset(); hp2.reset(); pk.reset(); pk2.reset(); lp1.reset(); lp2.reset(); post.reset(); hold = hph = dc = 0.f; }
+    void reset()
+    {
+        for (auto* b : { &hp1, &hp2, &plp, &pk, &pk2, &pk3, &lp1, &lp2, &lp3, &post }) b->reset();
+        env = dc = prev = h1 = l1 = h2 = 0.f;
+    }
+    float shape (float u)
+    {
+        float v = (std::tanh (drive * u + bias) - tb) * inv;
+        if (g2 > 0.f)   // AMP: 2. kat + güç katı
+        {
+            h1 += hA * (v - h1); v -= h1;                 // bağlantı kondansatörü (bias DC'si)
+            l1 += lA * (v - l1); v = l1;                  // ara kat alçak geçiren
+            v = std::tanh (g2 * v + b2) - tb2;
+            h2 += hA * (v - h2); v -= h2;
+            v = std::tanh (1.4f * v);
+        }
+        return v;
+    }
     float process (float x)
     {
-        float y = lp2.process (lp1.process (pk2.process (pk.process (hp2.process (hp1.process (x))))));
-        y = std::tanh (drive * y + bias) - tb;   // bias: çift harmonik (mikrofon / lamba karakteri)
-        dc += 0.002f * (y - dc); y -= dc;        // bias'ın sinyalle oluşturduğu DC kayması (pompalama / tok vuruş) atılır
-        if (step < 1.f)
-        {
-            hph += step;
-            if (hph >= 1.f) { hph -= 1.f; hold = y; }   // tut-bırak
-            y = hold;
-        }
-        if (levels > 0.f) y = std::round (y * levels) / levels;
-        return post.process (y) * make;
+        float y = pk.process (plp.process (hp2.process (hp1.process (x))));
+        const float a = std::fabs (y);
+        env += (a > env ? atk : rel) * (a - env);
+        if (gateThr > 0.f) { if (env < gateThr) { const float g = (env / gateThr) * (env / gateThr); y *= g * g; } }   // AMP: kapı, yüksek kazançta nefes / oda sesi büyümesin
+        else if (env > thr) y *= std::pow (thr / env, ck);                                  // AGC / limiter
+        float o = 0.f;
+        for (int k = 1; k <= os; ++k)   // doğrusal aradeğer, doyum, alçak geçiren; son örnek alınır
+            o = lp3.process (lp2.process (lp1.process (shape (prev + (y - prev) * ((float) k / (float) os)))));
+        prev = y;
+        o = post.process (pk3.process (pk2.process (o)));
+        dc += 0.002f * (o - dc);   // bias'ın oluşturduğu DC kayması atılır
+        return (o - dc) * make;
     }
 };
 
