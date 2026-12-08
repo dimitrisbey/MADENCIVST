@@ -78,14 +78,13 @@ struct Biquad   // 2. derece alçak / yüksek geçiren (Butterworth)
 
 // Telefon efekti, 4 karakter (Effect::mode): 0 PHONE, 1 RADIO, 2 WALKIE-TALKIE, 3 AMPLIFIER. Kanal başına bir zincir, gürültü / bit azaltma / örnek tut-bırak YOK:
 // 4. derece yüksek geçiren -> ön tepe EQ -> dinamik (AGC / limiter / kapı) -> aşırı örneklenmiş doyum + alçak geçiren (harmonikler katlanıp cızırtı yapmaz) -> çıkış tepe EQ'leri.
-//   PHONE:  sadece EQ (FabFilter Pro-Q 4 "Phone"): 510 Hz yüksek geçiren + 3.7 kHz alçak geçiren (24 dB/okt), 950 Hz / 1.6 kHz / 2.7 kHz tepeler, otomatik kazanç
+//   PHONE:  sadece EQ (FabFilter Pro-Q 4 "Phone" kaydına göre ölçülüp ayarlandı): 550 Hz yüksek geçiren + 5.5 kHz alçak geçiren (24 dB/okt), 950 Hz / 1.6 kHz / 2.7 kHz tepeler, kazanç sabit (otomatik kazanç / pompalama YOK)
 //   RADIO:  küçük AM radyo hoparlörü, 150 Hz - 4.5 kHz, 260 Hz kabin gövdesi, 1.7 kHz orta tepe, yayın limiter'i
 //   WALKIE: telsiz, 420 Hz - 2.9 kHz, sert limiter + simetrik kırpma (temiz, gürültüsüz)
 //   AMP:    vokal -> gitar amfisi: kapı, 90 Hz sıkı giriş + 900 Hz orta itme, 3 kat lamba doyumu (asimetrik), 4x12 kabin (120 Hz gövde, 2.8 kHz presence, 5.2 kHz 6. derece kesim)
 struct PhoneChain
 {
     Biquad hp1, hp2, plp, pk, pk2, pk3, lp1, lp2, lp3, post;   // hp / plp / pk: giriş; lp: aşırı örneklenmiş alan; pk2 / pk3 / post: çıkış
-    float pi = 0.f, po = 0.f, ak = 0.f;   // PHONE otomatik kazanç: giriş / çıkış gücü (yavaş RMS)
     float env = 0.f, thr = 0.2f, ck = 0.5f, atk = 0.f, rel = 0.f, gateThr = 0.f;
     float drive = 1.3f, inv = 1.f, bias = 0.1f, tb = 0.f, g2 = 0.f, b2 = 0.f, tb2 = 0.f, make = 1.f, dc = 0.f, prev = 0.f;
     float hA = 0.f, lA = 0.f, h1 = 0.f, l1 = 0.f, h2 = 0.f;   // AMP: tek kutuplu bağlantı kondansatörü / ara kat süzgeçleri
@@ -126,10 +125,9 @@ struct PhoneChain
                 hA = (float) (1.0 - std::exp (-juce::MathConstants<double>::twoPi * 90.0 / s4)); lA = (float) (1.0 - std::exp (-juce::MathConstants<double>::twoPi * 5000.0 / s4));
                 break;
             default:  // phone
-                hp1.set (true, 510.0, sr, 0.5412); hp2.set (true, 510.0, sr, 1.3066);      // 4. derece Butterworth = 24 dB/okt
-                lp1.set (false, 3700.0, sr, 0.5412); lp2.set (false, 3700.0, sr, 1.3066);
-                pk.setPeak (950.0, 3.0, 4.0, sr); pk2.setPeak (1610.0, 2.809, 6.41, sr); pk3.setPeak (2700.0, 4.0, 5.0, sr);
-                ak = tc (1000.0);
+                hp1.set (true, 550.0, sr, 0.5412); hp2.set (true, 550.0, sr, 1.3066);      // 4. derece Butterworth = 24 dB/okt
+                lp1.set (false, 5500.0, sr, 0.5412); lp2.set (false, 5500.0, sr, 1.3066);
+                pk.setPeak (950.0, 3.0, 2.4, sr); pk2.setPeak (1610.0, 2.809, 9.4, sr); pk3.setPeak (2700.0, 4.0, 6.0, sr);
                 break;
         }
         inv = m == 3 ? 1.f : 1.f / drive;   // AMP dışında küçük sinyal kazancı 1: doyum sadece tepeleri yumuşatır
@@ -138,7 +136,7 @@ struct PhoneChain
     void reset()
     {
         for (auto* b : { &hp1, &hp2, &plp, &pk, &pk2, &pk3, &lp1, &lp2, &lp3, &post }) b->reset();
-        env = dc = prev = h1 = l1 = h2 = pi = po = 0.f;
+        env = dc = prev = h1 = l1 = h2 = 0.f;
     }
     float shape (float u)
     {
@@ -155,12 +153,8 @@ struct PhoneChain
     }
     float process (float x)
     {
-        if (mode == 0)   // PHONE: sadece EQ; otomatik kazanç giriş / çıkış gücünü eşitler
-        {
-            const float o = pk3.process (pk2.process (pk.process (lp2.process (lp1.process (hp2.process (hp1.process (x)))))));
-            pi += ak * (x * x - pi); po += ak * (o * o - po);
-            return o * juce::jlimit (0.25f, 10.f, std::sqrt ((pi + 1e-9f) / (po + 1e-9f)));
-        }
+        if (mode == 0)   // PHONE: sadece EQ, sabit kazanç
+            return pk3.process (pk2.process (pk.process (lp2.process (lp1.process (hp2.process (hp1.process (x)))))));
         float y = pk.process (plp.process (hp2.process (hp1.process (x))));
         const float a = std::fabs (y);
         env += (a > env ? atk : rel) * (a - env);
