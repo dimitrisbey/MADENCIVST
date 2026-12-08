@@ -179,6 +179,7 @@ void MadenciProcessor::allocDsp()
             for (auto& X : L->xfx) { X.brn[c].prepare (sr); X.wid.prepare (sr); X.voc.prepare (sr); }
             L->dk1[c].set (false, 800.0, sr); L->dk2[c].set (false, 800.0, sr); L->sdk1[c].set (false, 800.0, sr); L->sdk2[c].set (false, 800.0, sr);
         }
+    for (auto& L : lanes) for (auto& S : L->rvs) S.rv.setSampleRate (sr);   // bellek burada ayrılır, audio thread'de değil
     resetDsp();
     ringsReady.store (true, std::memory_order_release);
 }
@@ -190,6 +191,7 @@ void MadenciProcessor::resetDsp()
         for (auto& p : L->ps) p.reset();
         for (auto& p : L->sps) p.reset();
         L->thickId = L->sthickId = -1;
+        for (auto& S : L->rvs) { S.id = 0; S.fed = false; S.in[0] = S.in[1] = 0.f; S.amt = -1.f; S.rv.reset(); }
         for (int c = 0; c < 2; ++c) { L->phn[c].reset(); L->dk1[c].reset(); L->dk2[c].reset(); L->sphn[c].reset(); L->sdk1[c].reset(); L->sdk2[c].reset(); }
         L->phoneOn = L->darkOn = L->sphoneOn = L->sdarkOn = false;
         for (auto& X : L->xfx) X.on[0] = X.on[1] = X.on[2] = false;
@@ -697,6 +699,7 @@ void MadenciProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
         st.dirty = true;
         st.playTime = (double) (pos - Ld) / sr;   // duyulan konum (PDC sonrası)
         st.playWall = wall;
+        st.blockSec = (double) n / sr;
         const juce::int64 opos = pos - Ld;        // efekt zaman çizgisinde bu bloğun başı (çıkış)
 
         // Bu blokta çalınacak hazır swell / stutter'lar ve Kalın Ses / Tape Stop / Fan bölgeleri. Efektle birebir eşleşmeyen (eski) hazırlık çalınmaz.
@@ -736,7 +739,7 @@ void MadenciProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
                 if (b > opos && a < opos + n)
                 {
                     L.live.push_back ({ &e, Mod::make (e, (double) a, (double) (b - a), bpm, sr), a, b, dd, sa, sn, rr });
-                    L.live.back().gi = cgi; L.live.back().sub = sub;
+                    L.live.back().gi = cgi; L.live.back().sub = sub; L.live.back().aRv = hasCurve (e, 9);
                     if (e.type == Thick) { L.live.back().ratio = std::pow (2.f, e.p[0] / 12.f); L.live.back().aPitch = hasCurve (e, 0); }
                     if (e.type == Phone) { L.live.back().pm = juce::jlimit (0, 3, e.mode); L.live.back().aMode = hasCurve (e, 5); }   // karakter: knob değeri / otomasyon
                     if (e.type == Burn || e.type == Vocoder) { L.live.back().pm = juce::jlimit (0, 3, e.mode); L.live.back().aMode = hasCurve (e, 5); }
@@ -768,6 +771,7 @@ void MadenciProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
                     {
                         L.plays.push_back ({ p.get(), e.p[fxInfo (e.type).n - 1], Mod::make (e, (double) p->t0, (double) p->d[0].size(), bpm, sr) });
                         if (! sub) L.plays.back().gi = cgi;
+                        if (e.type != Stutter) { L.plays.back().e = &e; L.plays.back().aRv = hasCurve (e, 9); }
                         have = true;
                     }
                     break;
@@ -782,7 +786,9 @@ void MadenciProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
         juce::int64 bk = 0, bkNext = 0;   // bucket ve bir sonrakinin ilk örneği: tin >= bkNext olunca yeniden hesapla
         // Smart Idle / DSP fast-path: bu blokta çalan hazırlık, canlı efekt (kuyruklar liveSpan aralığında zaten dahil) ve kalibrasyon yoksa
         // per-sample efekt işleme atlanır. Waveform yakalama, giriş ring'i ve gecikmeli kuru ses aynen çalışır.
-        const bool fxIdle = L.plays.empty() && L.live.empty() && ! (li == 0 && calib);
+        bool rvAct = false;
+        for (auto& S : L.rvs) rvAct = rvAct || S.id != 0;   // reverb kuyruğu sürüyorsa işleme atlanmaz
+        const bool fxIdle = L.plays.empty() && L.live.empty() && ! rvAct && ! (li == 0 && calib);
         if (fxIdle)   // efekt durumları döngüdeki "etkin değil" sıfırlamasıyla aynı şekilde bir kez sıfırlanır
         {
             L.thickId = -1; L.darkOn = false; L.phoneOn = false; L.sthickId = -1; L.sdarkOn = false; L.sphoneOn = false;
@@ -848,6 +854,23 @@ void MadenciProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
 
             float add[2] = { 0.f, 0.f }, gs[2] = { 0.f, 0.f };   // gs: alt Delay / Tape Stop'un okuyacağı, ana efektlerin ürettiği ses
             for (auto& g : L.grp) g.g[0] = g.g[1] = 0.f;
+            // Reverb knobu (her efekt): efektin çıkışı (wg ağırlıklı) efektin kendi reverbine girer, çıkış sesin ÜSTÜNE eklenir
+            auto rvFeed = [&] (const Effect& e, bool aRv, const Mod& m, const float* y, float wg)
+            {
+                const float amt = aRv ? juce::jlimit (0.f, 1.f, autoKnob (e, 9, ((double) tin - m.a) * m.invLen)) : e.reverb;
+                if (amt <= 0.f) return;
+                Lane::RvSlot* S = nullptr; Lane::RvSlot* fr = nullptr;
+                for (auto& q : L.rvs) { if (q.id == e.id) { S = &q; break; } if (q.id == 0 && fr == nullptr) fr = &q; }
+                if (S == nullptr) { if (fr == nullptr) return; S = fr; S->id = e.id; S->amt = -1.f; S->in[0] = S->in[1] = 0.f; S->rv.reset(); }
+                if (std::abs (amt - S->amt) > 0.002f)
+                {
+                    S->amt = amt;
+                    juce::Reverb::Parameters rp;
+                    rp.roomSize = 0.6f; rp.damping = 0.4f; rp.wetLevel = 0.6f * amt; rp.dryLevel = 0.f; rp.width = 1.0f; rp.freezeMode = 0.0f;   // Stutter ile aynı karakter, yalnızca ıslak
+                    S->rv.setParameters (rp);
+                }
+                S->in[0] += y[0] * wg; S->in[1] += y[1] * wg; S->fed = true;
+            };
             // Ana efekt: ürettiği ses (kazançlı) çıkışa eklenir ve grubuna yazılır. Alt efekt: grubun sesini işler, değişimi çıkışa ekler.
             auto putAdd = [&] (int gi, bool isSub, const float* y, float wg)   // toplamsal: y, sesin ÜSTÜNE eklenir
             {
@@ -879,6 +902,7 @@ void MadenciProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
                 {
                     float s[2] = { pl.p->d[0][(size_t) k] * pl.gain, pl.p->d[1][(size_t) k] * pl.gain };
                     pl.mod.apply (tin, s);
+                    if (pl.e != nullptr) rvFeed (*pl.e, pl.aRv, pl.mod, s, pl.mod.wet (tin));
                     putAdd (pl.gi, false, s, pl.mod.wet (tin));
                 }
             }
@@ -901,6 +925,7 @@ void MadenciProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
                     pitchShift2 (PS[0], PS[1], xin[0], xin[1], (1.f - ratio) / thickWin, thickWin, s[0], s[1]);
                     s[0] *= e.p[1]; s[1] *= e.p[1];
                     v.mod.apply (tin, s);
+                    rvFeed (e, v.aRv, v.mod, s, v.mod.wet (tin));
                     putAdd (v.gi, v.sub, s, v.mod.wet (tin));
                     continue;
                 }
@@ -930,6 +955,7 @@ void MadenciProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
                         for (int c = 0; c < 2; ++c) d2[c] = D2[c].process (D1[c].process (d2[c]));
                     }
                     v.mod.apply (tin, d2);
+                    rvFeed (e, v.aRv, v.mod, d2, v.mod.wet (tin));
                     putAdd (v.gi, v.sub, d2, v.mod.wet (tin));
                     continue;
                 }
@@ -995,7 +1021,18 @@ void MadenciProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
                 const float fa = (float) (tin - v.a), fb = (float) (v.b - tin);
                 const float w = (fa >= edgeN && fb >= edgeE) ? 1.f : juce::jmin (1.f, fa / edgeN, fb / edgeE);   // bölme sadece kenarlarda
                 const float wg = w * v.mod.wet (tin);   // DRY/WET: kuru sesin (alt efektte ana efektin sesinin) yerini alma oranı
+                rvFeed (e, v.aRv, v.mod, s, wg);
                 putRep (v.gi, v.sub, s, wg);
+            }
+            for (auto& S : L.rvs)   // reverb'ler: beslenenler kuyruğu tazeler, beslenmeyenler 1.5 sn içinde söner
+            {
+                if (S.id == 0) continue;
+                float rl = S.in[0], rr2 = S.in[1];
+                S.in[0] = S.in[1] = 0.f;
+                S.rv.processStereo (&rl, &rr2, 1);
+                add[0] += rl; add[1] += rr2;
+                if (S.fed) { S.tail = (int) (1.5 * sr); S.fed = false; }
+                else if (--S.tail <= 0) S.id = 0;
             }
             if (! tAct) L.thickId = -1;
             if (! dkAct) L.darkOn = false;
@@ -1045,7 +1082,7 @@ void MadenciProcessor::updateTrackProperties (const TrackProperties& p)
 
 juce::AudioProcessorEditor* MadenciProcessor::createEditor() { return new MadenciEditor (*this); }
 
-static void writeEffect (juce::XmlElement* x, const Effect& e)
+void writeEffect (juce::XmlElement* x, const Effect& e)
 {
     x->setAttribute ("type", e.type);
     x->setAttribute ("start", e.start);
@@ -1108,7 +1145,7 @@ static void writeFx (juce::XmlElement& xml, TrackState& t)
         writeEffect (xml.createNewChildElement ("FX"), e);
 }
 
-static Effect readEffect (const juce::XmlElement& x, int ver)
+Effect readEffect (const juce::XmlElement& x, int ver)
 {
     const int type = juce::jlimit (0, (int) NumFx - 1, x.getIntAttribute ("type"));
     const auto& fi = fxInfo (type);

@@ -29,6 +29,7 @@ struct AutoEditor : juce::Component, private juce::Timer
     std::function<double()> playU;                  // efekt penceresinde oynatma konumu 0..1 (pencere dışında < 0)
     std::function<void (double, bool)> onScrub;     // büyük panelde çizgi tutamacı: (0..1 konum, false) sürüklerken, (_, true) bırakınca
     std::function<void()> onSpace;                  // Boşluk: oynat / durdur
+    std::function<void (bool)> onBig;               // panel büyüdü / küçüldü / kapandı: büyükken çizgi otomasyonun sonunda başa döner
     bool scrubbing = false;
 
     // çentik: aynı pencerede küçük <-> büyük, ~180 ms yumuşak geçiş (CallOutBox sınırları ile içerik boyutu birlikte kayar)
@@ -37,6 +38,8 @@ struct AutoEditor : juce::Component, private juce::Timer
     int mBw = 0, mBh = 0;                           // pencere - içerik boyut farkı (kenar boşlukları)
     juce::uint32 mT0 = 0; bool morphing = false;
 
+    ~AutoEditor() override { if (onBig) onBig (false); }
+
     AutoEditor (std::shared_ptr<TrackState> s, const Effect& e, int k, int sb, juce::String ttl, juce::String top, juce::String bot)
         : st (std::move (s)), id (e.id), ki (k), sub (sb), isPan (k == 4), col (fxInfo ((sb >= 0 ? e.subs[(size_t) sb] : e).type).colour),
           title (std::move (ttl)), topTxt (std::move (top)), botTxt (std::move (bot))
@@ -44,6 +47,7 @@ struct AutoEditor : juce::Component, private juce::Timer
         std::copy (curveOf (sb >= 0 ? e.subs[(size_t) sb] : e, k), curveOf (sb >= 0 ? e.subs[(size_t) sb] : e, k) + kPanN, v);
         setSize (360, 200);
         setWantsKeyboardFocus (true);
+        getProperties().set ("accent", (juce::int64) col.getARGB());   // callout çerçevesi efekt rengiyle ışır (Look.h)
         startTimerHz (30);
     }
 
@@ -61,6 +65,7 @@ struct AutoEditor : juce::Component, private juce::Timer
         mBw = box->getWidth() - getWidth(); mBh = box->getHeight() - getHeight();
         m0 = box->getBounds();
         big = ! big;
+        if (onBig) onBig (big);
         if (big)
         {
             const int w = juce::jlimit (520, 1000, (int) (ed->getWidth() * 0.7f)), h = juce::jlimit (300, 520, (int) (ed->getHeight() * 0.65f));
@@ -320,13 +325,6 @@ MadenciEditor::MadenciEditor (MadenciProcessor& p)
     };
     addAndMakeVisible (colourBtn);
 
-    gpuBtn.setTooltip (TR ("Çizim: GPU (OpenGL) / CPU. GPU başlatılamazsa otomatik CPU'ya döner"));
-    perfBtn.setTooltip (TR ("FPS ve çizim süresi sayacı (F3)"));
-    for (auto* b : { &gpuBtn, &perfBtn }) { b->setWantsKeyboardFocus (false); addAndMakeVisible (b); }
-    gpuBtn.onClick = [this] { Settings::get().gpu = ! gpuOn; Settings::get().save(); setGpu (Settings::get().gpu.load()); };
-    perfBtn.onClick = [this] { setPerf (! Settings::get().perf.load()); };
-    setPerf (Settings::get().perf.load());
-    styleToggle (gpuBtn, false);
 
     scanBtn.setButtonText (TR ("Tara"));
     scanBtn.setTooltip (TR ("Bilinen tüm aralığı + görünen aralığı vokal duyulmadan baştan tarar; değişen / silinen yerlerin waveform'u güncellenir"));
@@ -356,63 +354,17 @@ MadenciEditor::MadenciEditor (MadenciProcessor& p)
     setResizable (true, true);
     setResizeLimits (980, 520, 7680, 4320);   // üst sınır tam ekran (8K'ya kadar) için geniş
 
-    // GPU: MADENCI_NO_GPU ortam değişkeni ya da ayar kapalıysa hiç denenmez
-    if (Settings::get().gpu.load() && juce::SystemStats::getEnvironmentVariable ("MADENCI_NO_GPU", {}).isEmpty())
-        setGpu (true);
-    else
-        styleToggle (gpuBtn, false);
-}
-
-void MadenciEditor::styleToggle (juce::TextButton& b, bool on)
-{
-    b.getProperties().set ("primary", on);
-    b.repaint();
-}
-
-void MadenciEditor::setGpu (bool on)
-{
-    if (on == gpuOn) return;
-    gpuOn = on;
-    if (on)
-    {
-        glWatch.ready = false;
-        gpuSince = juce::Time::getMillisecondCounter();
-        glCtx.setRenderer (&glWatch);
-        glCtx.setContinuousRepainting (false);   // yalnızca repaint gelince çizer: boşta GPU / CPU kullanımı yok
-        glCtx.setComponentPaintingEnabled (true);
-        glCtx.setMultisamplingEnabled (false);
-        glCtx.attachTo (*this);
-    }
-    else
-    {
-        glCtx.detach();
-        glCtx.setRenderer (nullptr);
-    }
-    timeline.setGpuMode (on);
-    styleToggle (gpuBtn, on);
-    repaint();
-}
-
-void MadenciEditor::setPerf (bool on)
-{
-    Settings::get().perf = on;
-    Settings::get().save();
-    timeline.setShowPerf (on);
-    styleToggle (perfBtn, on);
 }
 
 MadenciEditor::~MadenciEditor()
 {
     if (fullscreen) { fullscreen = false; applyNativeFullscreen(); }   // host penceresi çerçevesiyle geri verilsin
-    glCtx.detach();   // GL bağlamı, çocuk bileşenler yıkılmadan ve host penceresi kapanmadan önce kapanmalı
-    glCtx.setRenderer (nullptr);
     spaceHookRemove (*this); stopTimer(); setLookAndFeel (nullptr);
 }
 
 bool MadenciEditor::keyPressed (const juce::KeyPress& k)
 {
     if (k == juce::KeyPress::spaceKey) return timeline.handleSpace();
-    if (k == juce::KeyPress::F3Key) { setPerf (! Settings::get().perf.load()); return true; }   // metin kutusu Boşluk'u zaten kendi tüketir, buraya gelmez
 
     // Ctrl+Z geri al, Ctrl+Y / Ctrl+Shift+Z ileri al (macOS'ta Cmd). Yapılacak bir şey yoksa tuş tüketilmez, DAW'ın kendi Undo'su çalışır.
     const auto m = k.getModifiers();
@@ -477,10 +429,10 @@ void MadenciEditor::showToast (const juce::String& m)
 // Otomasyon penceresi: küçük = knob'un yanında callout; çentikle aynı pencerede büyür (plugin ekranının ortası) / küçülür
 static void showAutoEditor (std::shared_ptr<TrackState> t, const Effect& e, int ki, int sub, juce::String ttl, juce::String top, juce::String bot,
                             juce::Rectangle<int> target, juce::Component::SafePointer<juce::Component> ed, std::function<double()> playU,
-                            std::function<void (double, bool)> scrub, std::function<void()> space)
+                            std::function<void (double, bool)> scrub, std::function<void()> space, std::function<void (bool)> onBig)
 {
     auto ae = std::make_unique<AutoEditor> (t, e, ki, sub, ttl, top, bot);
-    ae->playU = playU; ae->onScrub = scrub; ae->onSpace = space; ae->ed = ed; ae->target = target;
+    ae->playU = playU; ae->onScrub = scrub; ae->onSpace = space; ae->onBig = onBig; ae->ed = ed; ae->target = target;
     juce::Component::SafePointer<AutoEditor> sp (ae.get());
     juce::CallOutBox::launchAsynchronously (std::move (ae), target, nullptr);
     juce::MessageManager::callAsync ([sp] { if (sp != nullptr) sp->grabKeyboardFocus(); });   // Boşluk için klavye odağı
@@ -523,7 +475,12 @@ void MadenciEditor::openAuto (int ki, juce::Component& src, int sub)
         else if (win (a, b)) sp->timeline.scrubTime (a + juce::jlimit (0.0, 1.0, u) * (b - a));
     };
     auto space = [sp] { if (sp != nullptr) sp->timeline.handleSpace(); };
-    showAutoEditor (t, e, ki, sub, ttl, top, bot, src.getScreenBounds(), sp.getComponent(), playU, scrub, space);
+    auto onBig = [sp, win] (bool on)
+    {
+        if (sp == nullptr) return;
+        sp->timeline.setAutoLoop (on ? std::function<bool (double&, double&)> (win) : nullptr);
+    };
+    showAutoEditor (t, e, ki, sub, ttl, top, bot, src.getScreenBounds(), sp.getComponent(), playU, scrub, space, onBig);
 }
 
 void MadenciEditor::editCard (int ci, const std::function<void (Effect&)>& fn)
@@ -671,7 +628,7 @@ void MadenciEditor::refreshPanel()
         c.k[8].setVisible (showFan);
         setup (c.k[8], kFanSmooth, fanCol);
         c.k[8].setSkewFactorFromMidPoint (40.0);
-        c.k[9].setVisible (! fanCard && x.type == Stutter);
+        c.k[9].setVisible (! fanCard);   // Reverb: her efektte, Dry/Wet'in solunda
         setup (c.k[9], kReverb, c.accent);
         c.k[10].setVisible (! fanCard && x.type == Delay);
         setup (c.k[10], kDark, c.accent);
@@ -762,15 +719,6 @@ void MadenciEditor::timerCallback()
     if (pl != wasPlaying) { wasPlaying = pl; playBtn.icon = pl ? Icon::stop() : Icon::play(); playBtn.repaint(); }
 
     const auto now = juce::Time::getMillisecondCounter();
-    if (gpuOn)   // GL bağlamı kurulamadıysa (sürücü / host) kendiliğinden CPU çizimine dön
-    {
-        if (! isShowing() || glWatch.ready) gpuSince = now;
-        else if (now - gpuSince > 3000)
-        {
-            setGpu (false);
-            showToast (TR ("GPU çizimi başlatılamadı: CPU çizimine geçildi."));
-        }
-    }
     auto s = timeline.jobText();
     const bool busy = timeline.busy();
     if (s.isEmpty() && now < toastUntil) s = toastText;
@@ -819,11 +767,8 @@ void MadenciEditor::resized()
     top.removeFromRight (4);
     colourBtn.setBounds (top.removeFromRight (34));
     top.removeFromRight (4);
-    perfBtn.setBounds (top.removeFromRight (42));
-    top.removeFromRight (4);
-    gpuBtn.setBounds (top.removeFromRight (42));
 
-    status.setBounds (460, 11, juce::jmax (0, getWidth() - 460 - 16 - 70 - 6 - 34 - 4 - 34 - 4 - 42 - 4 - 42 - 8), 34);
+    status.setBounds (460, 11, juce::jmax (0, getWidth() - 460 - 16 - 70 - 6 - 34 - 4 - 34 - 8), 34);
 
     timeline.setBounds (a);
     panel.setArea (timeline.getLocalBounds());

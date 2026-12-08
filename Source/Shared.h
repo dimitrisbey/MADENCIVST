@@ -310,15 +310,13 @@ struct Settings
     std::atomic<bool> autoPrime { true };   // efekt değişince kaynağı MMC ile kendiliğinden tara
     std::atomic<double> syncMs { 0.0 };     // imleç gecikmesi: ses cihazı + host tamponu kadar geriden gösterilir
     std::atomic<int> colourMode { 0 };      // DAW track renkleri: 0 kapalı, 1 tam, 2 kısmi (sadece sol başlık)
-    std::atomic<bool> gpu { true };         // OpenGL (GPU) çizim; kapalı ya da başlatılamazsa yazılım (CPU) çizimi
-    std::atomic<bool> perf { false };       // FPS / çizim süresi sayacı
     static Settings& get() { static Settings s; return s; }
     void save() const
     {
         cacheDir().createDirectory();
         cacheDir().getChildFile ("settings.txt").replaceWithText ("auto2=" + juce::String (autoPrime ? 1 : 0) + "\nsync=" + juce::String (syncMs.load())
                                                                   + "\ncolor=" + juce::String (colourMode.load())
-                                                                  + "\ngpu=" + juce::String (gpu ? 1 : 0) + "\nperf=" + juce::String (perf ? 1 : 0) + "\n");
+                                                                  + "\n");
     }
 private:
     Settings()
@@ -330,8 +328,6 @@ private:
             if (k == "auto2") autoPrime = v.getIntValue() != 0;   // eski "auto" anahtarı hiç okunmuyordu; yeni anahtar + varsayılan açık
             if (k == "sync") syncMs = juce::jlimit (0.0, 1000.0, v.getDoubleValue());
             if (k == "color") colourMode = juce::jlimit (0, 2, v.getIntValue());
-            if (k == "gpu") gpu = v.getIntValue() != 0;
-            if (k == "perf") perf = v.getIntValue() != 0;
         }
     }
 };
@@ -353,6 +349,45 @@ inline Effect makeEffect (int type, double start)
     if (type == Delay) e.div = 1;
     return e;
 }
+
+void writeEffect (juce::XmlElement* x, const Effect& e);            // PluginProcessor.cpp
+Effect readEffect (const juce::XmlElement& x, int ver);
+
+// Kaydedilmiş efekt presetleri (tüm projeler için ortak, diskte: presets.xml). Yalnızca message thread.
+struct Presets
+{
+    struct P { juce::String name; Effect fx; };
+    std::vector<P> list;
+    static Presets& get() { static Presets p; return p; }
+    void add (const juce::String& name, Effect e)
+    {
+        e.id = 0; e.start = 0.0; e.muted = false; e.parent = 0;
+        list.push_back ({ name, std::move (e) });
+        save();
+    }
+    void rename (int i, const juce::String& name) { if (i >= 0 && i < (int) list.size()) { list[(size_t) i].name = name; save(); } }
+    void remove (int i) { if (i >= 0 && i < (int) list.size()) { list.erase (list.begin() + i); save(); } }
+    void save() const
+    {
+        juce::XmlElement x ("PRESETS");
+        for (auto& p : list)
+        {
+            auto* c = x.createNewChildElement ("PRESET");
+            c->setAttribute ("name", p.name);
+            writeEffect (c->createNewChildElement ("FX"), p.fx);
+        }
+        cacheDir().createDirectory();
+        file().replaceWithText (x.toString());
+    }
+private:
+    static juce::File file() { return cacheDir().getChildFile ("presets.xml"); }
+    Presets()
+    {
+        if (auto x = juce::parseXML (file()))
+            for (auto* c : x->getChildWithTagNameIterator ("PRESET"))
+                if (auto* f = c->getChildByName ("FX")) list.push_back ({ c->getStringAttribute ("name"), readEffect (*f, 5) });
+    }
+};
 
 struct TrackState;
 // Undo/Redo kaydı kancası (History.h kurar): setEffects çağrılarında (önce, sonra) anlık görüntüsünü bildirir
@@ -486,6 +521,7 @@ struct TrackState : std::enable_shared_from_this<TrackState>
     std::atomic<juce::uint32> blockMs { 0 };   // son process çağrısı: host durunca process çağırmayabilir
     std::atomic<juce::uint32> stopMs { 0 };    // host DURMUŞKEN konum bildiren son process çağrısı: yoksa host'un Locate'i uyguladığını doğrulayamayız
     std::atomic<double> playTime { 0.0 };      // son bloğun başlangıç konumu (sn); host durmuşken de güncellenir (DAW'da elle taşınan konum plugin'e yansır)
+    std::atomic<double> blockSec { 0.0 };     // son bloğun süresi (sn): ses cihazına varmadan önce en az bu kadar (genelde 2 blok) bekler, imleç bunu düşer
     std::atomic<double> playWall { 0.0 };      // o bloğun işlendiği duvar saati (sn, hi-res)
     bool isPlaying() const { return playing.load() && juce::Time::getMillisecondCounter() - blockMs.load() < 300; }
 

@@ -300,9 +300,9 @@ private:
         MadenciProcessor& owner;
     };
     struct Grp { float g[2] = { 0.f, 0.f }; bool wr = false; };   // bir ana efektin o örnekteki ürettiği ses; alt efektler bunu değiştirir. wr: halka tamponuna yazılır (alt Delay / Tape Stop okur)
-    struct Play { const Prep* p; float gain; Mod mod; int gi = -1; };   // gi: alt efekt grubu (ana efektin ürettiği ses), -1 = alt efekti yok
+    struct Play { const Prep* p; float gain; Mod mod; int gi = -1; const Effect* e = nullptr; bool aRv = false; };   // e: reverb knobu için (Stutter'da reverb render'a gömülü: null)   // gi: alt efekt grubu (ana efektin ürettiği ses), -1 = alt efekti yok
     struct Live { const Effect* e; Mod mod; juce::int64 a, b, d = 0, sa = 0, sn = 0; int reps = 0; juce::int64 s0 = 0, s1 = 0; float g[8] = {}; float ratio = 1.f; bool pp = false;
-                  bool aPitch = false, aReps = false, aPP = false, aDark = false; float rel = 0.f; int gi = -1; bool sub = false; bool aMode = false; int pm = 0; bool aScale = false; int bands = 16; };   // aMode: Telefon modunun otomasyonu var, pm: Telefon modu. sub: alt efekt, kuru ses yerine grubun sesini (Grp::g) işler   // a*: o kontrolün otomasyonu var (örnek başına hesaplanır). rel: Tape Stop geri açılma (ms)   // bu blokta çalabilecek Kalın Ses / Tape Stop / Fan / Delay / Telefon (a..b örnek aralığı). Delay: d aralık, sa / sn kaynak bölge, reps yankı sayısı
+                  bool aPitch = false, aReps = false, aPP = false, aDark = false; float rel = 0.f; int gi = -1; bool sub = false; bool aMode = false; int pm = 0; bool aScale = false; int bands = 16; bool aRv = false; };   // aMode: Telefon modunun otomasyonu var, pm: Telefon modu. sub: alt efekt, kuru ses yerine grubun sesini (Grp::g) işler   // a*: o kontrolün otomasyonu var (örnek başına hesaplanır). rel: Tape Stop geri açılma (ms)   // bu blokta çalabilecek Kalın Ses / Tape Stop / Fan / Delay / Telefon (a..b örnek aralığı). Delay: d aralık, sa / sn kaynak bölge, reps yankı sayısı
 
     struct FxGroup { size_t first, last; juce::int64 lo, hi; };
     struct FxIndex
@@ -335,6 +335,7 @@ private:
         bool sphoneOn = false, sdarkOn = false;
         struct XFx { WideChain wid; BurnChain brn[2]; struct Vocoder voc; bool on[3] = { false, false, false }; } xfx[2];   // Wider / Burn / Vocoder durumu: 0 ana efekt, 1 alt efekt
         Biquad dk1[2], dk2[2];   // Delay karanlık ses (2x alçak geçiren)
+        struct RvSlot { juce::Reverb rv; int id = 0, tail = 0; bool fed = false; float in[2] = { 0.f, 0.f }, amt = -1.f; } rvs[8];   // efekt başına canlı reverb (knob 9): efekt bitince kuyruk 1.5 sn sürer
         bool phoneOn = false, darkOn = false;
         juce::SpinLock swLock;
         std::shared_ptr<const PrepSet> swPub = std::make_shared<PrepSet>(), swCur = swPub;

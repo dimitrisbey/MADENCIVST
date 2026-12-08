@@ -1,6 +1,5 @@
 #pragma once
 #include "PluginProcessor.h"
-#include <juce_opengl/juce_opengl.h>
 #include "Timeline.h"
 
 // Nota seçici (stutter / fan hızı): solda küçük etiket, yanında çipler
@@ -124,7 +123,7 @@ public:
     juce::Colour accent { Pal::faint };
     int levelIdx = -1;               // k[] içinde Seviye'nin indeksi (efekte göre 0..2), yoksa -1
     juce::Label title;
-    Knob k[kNumKnobs];               // 0..2 efektin kendi kontrolleri (sonuncusu Seviye), 3 FAN derinliği, 4 Pan, 5 Mod (reverb / telefon), 6 Dry/Wet, 7 Ping Pong, 8 FAN yumuşatma, 9 Stutter reverb, 10 Karanlık, 11 Kuyruk, 12 Humanize (Harmony), 13 Scale
+    Knob k[kNumKnobs];               // 0..2 efektin kendi kontrolleri (sonuncusu Seviye), 3 FAN derinliği, 4 Pan, 5 Mod (reverb / telefon), 6 Dry/Wet, 7 Ping Pong, 8 FAN yumuşatma, 9 Reverb (her efekt), 10 Karanlık, 11 Kuyruk, 12 Humanize (Harmony), 13 Scale
     ChipBar notes, fanNotes;         // Stutter / Delay hızı, FAN hızı
     CloseBtn close;
     juce::Rectangle<int> sep;        // sağ grubu ayıran çizgi
@@ -139,7 +138,7 @@ public:
     }
 
     // Pan, Dry/Wet, Seviye kartın en sağında, diğer kontrollerden dikey çizgiyle ayrılır
-    bool isRight (int i) const { return i == levelIdx || i == 4 || i == 6; }
+    bool isRight (int i) const { return i == levelIdx || i == 4 || i == 6 || i == 9; }
 
     int wantedW() const
     {
@@ -203,8 +202,8 @@ public:
         in.removeFromTop (6);
         auto kr = in.removeFromTop (112);
         std::vector<int> right, left;
-        for (int i : { levelIdx, 4, 6 }) if (i >= 0 && k[i].isVisible()) right.push_back (i);
-        for (int i : { 0, 1, 2, 12, 5, 13, 11, 7, 10, 9, 3, 8 }) if (i != levelIdx && k[i].isVisible()) left.push_back (i);
+        for (int i : { levelIdx, 4, 9, 6 }) if (i >= 0 && k[i].isVisible()) right.push_back (i);
+        for (int i : { 0, 1, 2, 12, 5, 13, 11, 7, 10, 3, 8 }) if (i != levelIdx && k[i].isVisible()) left.push_back (i);
         auto rr = kr.removeFromRight (right.empty() ? 0 : (int) right.size() * 94 - 10);
         sep = left.empty() || right.empty() ? juce::Rectangle<int>() : juce::Rectangle<int> (rr.getX() - 9, kr.getY() + 12, 1, kr.getHeight() - 24);
         for (int i : right) { k[i].setBounds (rr.removeFromLeft (84)); rr.removeFromLeft (10); }
@@ -389,7 +388,6 @@ private:
     TimelineComponent timeline;
     FxPanel panel;
     juce::TextButton scanBtn { "Tara" };
-    juce::TextButton gpuBtn { "GPU" }, perfBtn { "FPS" };   // render modu (GPU / CPU) ve FPS + çizim süresi sayacı
     ColourBtn colourBtn;
     int lastColourOn = 1;       // sol tıkla açılınca dönülecek mod
     IconButton prevBtn, playBtn, loopBtn, undoBtn, redoBtn, fullBtn;
@@ -410,21 +408,6 @@ private:
     std::vector<int> cardMap;   // kart -> efekt: -1 ana efekt, -2 FAN katmanı, >= 0 alt efekt sırası
     int shownId = -1, shownCount = 0;
 
-    // GPU (OpenGL) çizim. Başlatılamazsa ya da kapatılırsa JUCE'un yazılım (CPU) çizimi devam eder.
-    struct GlWatch : juce::OpenGLRenderer
-    {
-        std::atomic<bool> ready { false };
-        void newOpenGLContextCreated() override { ready = true; }
-        void renderOpenGL() override {}
-        void openGLContextClosing() override { ready = false; }
-    };
-    GlWatch glWatch;          // glCtx'ten ÖNCE bildirilir: sonra yıkılır
-    juce::OpenGLContext glCtx;
-    bool gpuOn = false;
-    juce::uint32 gpuSince = 0;
-    void setGpu (bool on);
-    void setPerf (bool on);
-    void styleToggle (juce::TextButton&, bool on);
 
     void timerCallback() override;
     void refreshPanel();

@@ -75,6 +75,14 @@ namespace Icon
         p.addPath (stroked (body, .09f));
         return p;
     }
+    inline juce::Path save()   // disket
+    {
+        juce::Path p; p.setUsingNonZeroWinding (false);
+        p.addRoundedRectangle (.16f, .16f, .68f, .68f, .08f);
+        p.addRectangle (.32f, .16f, .32f, .22f);    // üst pencere (oyuk)
+        p.addRectangle (.30f, .52f, .40f, .32f);    // etiket (oyuk)
+        return p;
+    }
     inline juce::Path swell()
     {
         juce::Path p; const float h[] = { .18f, .30f, .46f, .64f, .86f };
@@ -423,17 +431,34 @@ struct MadenciLook : juce::LookAndFeel_V4
 
     void drawCallOutBoxBackground (juce::CallOutBox& box, juce::Graphics& g, const juce::Path& path, juce::Image& cache) override
     {
-        if (cache.isNull())   // gölge bir kez çizilir (CallOutBox boyut değişince önbelleği sıfırlar)
+        if (cache.isNull())   // gölge bir kez çizilir (CallOutBox boyut değişince önbelleği sıfırlar): geniş ortam + sıkı temas gölgesi
         {
             cache = juce::Image (juce::Image::ARGB, box.getWidth(), box.getHeight(), true);
             juce::Graphics g2 (cache);
-            juce::DropShadow (juce::Colours::black.withAlpha (0.55f), 12, { 0, 5 }).drawForPath (g2, path);
+            juce::DropShadow (juce::Colours::black.withAlpha (0.50f), 16, { 0, 8 }).drawForPath (g2, path);
+            juce::DropShadow (juce::Colours::black.withAlpha (0.32f), 4, { 0, 2 }).drawForPath (g2, path);
         }
         g.drawImageAt (cache, 0, 0);
-        const auto b = path.getBounds();   // FxCard ile aynı yüzey: üstten alta koyulaşan gradyan + cam kenar
-        g.setGradientFill (juce::ColourGradient (Pal::card.brighter (0.14f), 0.f, b.getY(), Pal::card.darker (0.22f), 0.f, b.getBottom(), false));
-        g.fillPath (path);
-        g.setGradientFill (juce::ColourGradient (juce::Colours::white.withAlpha (0.22f), 0.f, b.getY(), juce::Colours::white.withAlpha (0.04f), 0.f, b.getBottom(), false));
+        const auto b = path.getBounds();
+        juce::Colour ac = Pal::accent;   // içerik bileşeni "accent" özelliğiyle efekt rengini bildirir
+        if (box.getNumChildComponents() > 0)
+        {
+            const auto v = box.getChildComponent (0)->getProperties()["accent"];
+            if (! v.isVoid()) ac = juce::Colour ((juce::uint32) (juce::int64) v);
+        }
+        {
+            juce::Graphics::ScopedSaveState ss (g);
+            g.reduceClipRegion (path);
+            g.setGradientFill (juce::ColourGradient (Pal::card.brighter (0.14f), 0.f, b.getY(), Pal::card.darker (0.22f), 0.f, b.getBottom(), false));
+            g.fillRect (b);
+            g.setGradientFill (juce::ColourGradient (ac.withAlpha (0.20f), b.getX() + 50.f, b.getY() + 10.f, ac.withAlpha (0.f), b.getX() + b.getWidth() * 0.8f, b.getY() + 10.f, true));   // efekt renginde ışıma
+            g.fillRect (b);
+            g.setGradientFill (juce::ColourGradient (juce::Colours::white.withAlpha (0.08f), 0.f, b.getY(), juce::Colours::white.withAlpha (0.f), 0.f, b.getY() + 54.f, false));   // üst parlama
+            g.fillRect (b);
+            g.setColour (juce::Colours::white.withAlpha (0.05f));   // iç kenar: cam kalınlığı hissi
+            g.strokePath (path, juce::PathStrokeType (3.f));
+        }
+        g.setGradientFill (juce::ColourGradient (juce::Colours::white.withAlpha (0.26f), 0.f, b.getY(), juce::Colours::white.withAlpha (0.05f), 0.f, b.getBottom(), false));
         g.strokePath (path, juce::PathStrokeType (1.f));
     }
 };
