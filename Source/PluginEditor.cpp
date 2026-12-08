@@ -789,10 +789,8 @@ void MadenciEditor::paint (juce::Graphics& g)
     g.fillAll (Pal::bg);
 
     // üst bar: hafif yükseltilmiş yüzey, altta ince ışık çizgisi; kontroller cam kapsüllerin içinde
-    g.setGradientFill (juce::ColourGradient (Pal::panel.brighter (0.08f), 0.f, 0.f, Pal::panel, 0.f, (float) barR.getBottom(), false));
+    g.setGradientFill (juce::ColourGradient (Pal::panel.brighter (0.08f), 0.f, 0.f, Pal::panel, 0.f, (float) (barR.getHeight() + 30), false));   // cetvelle tek gradient (Timeline::drawRuler devam ettirir)
     g.fillRect (barR);
-    g.setColour (juce::Colours::white.withAlpha (0.06f));
-    g.fillRect (0, barR.getBottom() - 1, getWidth(), 1);
 
     for (const auto& c : { capA, capB, capC })
     {
@@ -817,18 +815,18 @@ void MadenciEditor::resized()
     auto top = barR.reduced (16, 11);
     top.removeFromLeft (150 + 24);
 
-    // transport kapsülü: geri sar · oynat (daire) · döngü
-    auto x = top.getX();
-    auto place = [&] (juce::Component& c, int w) { c.setBounds (x, top.getY(), w, top.getHeight()); x += w; };
-    place (prevBtn, 34); x += 2; place (playBtn, 38); x += 2; place (loopBtn, 34);
-    capA = juce::Rectangle<int> (top.getX(), top.getY(), x - top.getX(), top.getHeight()).expanded (4, 2);
-    x += 14;
-    const int hx = x;
-    place (undoBtn, 34); x += 2; place (redoBtn, 34);
-    capB = juce::Rectangle<int> (hx, top.getY(), x - hx, top.getHeight()).expanded (4, 2);
-    x += 14;
-    capC = juce::Rectangle<int> (x, top.getY() - 2, 84, top.getHeight() + 4);
+    // ortada: başa dön · oynat · döngü; solunda süre, sağında geri al / ileri al
+    const int cx = getWidth() / 2, ty = top.getY(), th = top.getHeight();
+    const int aw = 34 + 2 + 38 + 2 + 34;
+    prevBtn.setBounds (cx - aw / 2, ty, 34, th);
+    playBtn.setBounds (cx - aw / 2 + 36, ty, 38, th);
+    loopBtn.setBounds (cx - aw / 2 + 76, ty, 34, th);
+    capA = juce::Rectangle<int> (cx - aw / 2, ty, aw, th).expanded (4, 2);
+    capC = juce::Rectangle<int> (capA.getX() - 14 - 84, ty - 2, 84, th + 4);
     timeLabel.setBounds (capC);
+    undoBtn.setBounds (capA.getRight() + 14 + 4, ty, 34, th);
+    redoBtn.setBounds (undoBtn.getRight() + 2, ty, 34, th);
+    capB = juce::Rectangle<int> (undoBtn.getX(), ty, 70, th).expanded (4, 2);
 
     scanBtn.setBounds (top.removeFromRight (70));
     top.removeFromRight (6);
@@ -837,7 +835,7 @@ void MadenciEditor::resized()
     colourBtn.setBounds (top.removeFromRight (34));
     top.removeFromRight (4);
 
-    const int sx = capC.getRight() + 16;
+    const int sx = capB.getRight() + 16;
     status.setBounds (sx, 11, juce::jmax (0, top.getRight() - 8 - sx), 34);
 
     timeline.setBounds (a);

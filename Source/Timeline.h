@@ -661,10 +661,6 @@ public:
                 }
             }
             const juce::Colour playhead (0xfff2f2f6);
-            juce::ColourGradient glow (Pal::accent.withAlpha (0.f), px - 9.f, 0.f, Pal::accent.withAlpha (0.f), px + 9.f, 0.f, false);   // çizginin iki yanında yumuşak ışıma
-            glow.addColour (0.5, Pal::accent.withAlpha (0.20f));
-            g.setGradientFill (glow);
-            g.fillRect (px - 9.f, (float) rulerH, 18.f, (float) (getHeight() - rulerH));
             g.setColour (playhead.withAlpha (0.95f));
             g.fillRect (px - 0.5f, 12.f, 1.f, (float) (getHeight() - 12));
             juce::Path flag;   // bayrak: yuvarlak gövde + aşağı bakan uç
@@ -1011,6 +1007,9 @@ public:
 
 private:
     static constexpr int headerW = 148, rulerH = 30;
+public:
+    static constexpr int kBarH = 56;   // editörün üst barı: cetvelle tek gradient
+private:
     Pop pop;
     NameBox nameBox;
     juce::TextEditor renameBox;
@@ -1204,6 +1203,7 @@ private:
     static const juce::Font& laneFont() { static const juce::Font f = uiFont (13.f, true); return f; }
     static const juce::Font& rulerFont() { static const juce::Font f = monoFont (10.5f); return f; }
 
+    std::unordered_map<const TrackState*, bool> sounding;   // imleç konumunda şu an ses var mı (başlık noktası)
     std::unordered_map<const TrackState*, std::vector<float>> reveal;   // waveform dilimlerinin belirme animasyonu (0..1)
     struct Range { double a = 0.0, b = 0.0; };
     struct Hit { std::shared_ptr<TrackState> track; int id = -1, part = 0; };
@@ -1556,6 +1556,18 @@ private:
 
         const bool full = h != lastSig;
         lastSig = h;
+        {   // çalarken imlecin altında (±30 ms) ses olan track'in başlık noktası yanar; yalnızca değişen noktanın küçük alanı yenilenir
+            const bool play = ownTrack->isPlaying();
+            const int c = (int) (shownTime() * TrackState::kPerSec);
+            for (size_t i = 0; i < tracks.size(); ++i)
+            {
+                float m = 0.f;
+                if (play) for (int k = juce::jmax (0, c - 6); k <= c + 6 && k < TrackState::kBuckets; ++k) m = juce::jmax (m, tracks[i]->peaks[(size_t) k].load());
+                const bool on = m > 0.02f;
+                auto& cur = sounding[tracks[i].get()];
+                if (cur != on) { cur = on; if (! full) repaint (0, laneTop (tracks, i) + 6, headerW, 24); }
+            }
+        }
         const float px = (float) timeToX (shownTime());
         const float shown = (px >= (float) headerW && px <= (float) getWidth()) ? px : -1e9f;
         const bool calib = ownTrack->calib;
@@ -1890,10 +1902,8 @@ private:
 
     void drawRuler (juce::Graphics& g)
     {
-        g.setGradientFill (juce::ColourGradient (Pal::panel.brighter (0.07f), 0.f, 0.f, Pal::panel, 0.f, (float) rulerH, false));
+        g.setGradientFill (juce::ColourGradient (Pal::panel.brighter (0.08f), 0.f, -(float) kBarH, Pal::panel, 0.f, (float) rulerH, false));   // üst barla aynı gradient (editör paint)
         g.fillRect (0, 0, getWidth(), rulerH);
-        g.setColour (juce::Colours::white.withAlpha (0.06f));
-        g.fillRect (0, rulerH - 1, getWidth(), 1);
 
         juce::Graphics::ScopedSaveState ss (g);
         g.reduceClipRegion (headerW, 0, getWidth() - headerW, rulerH);
@@ -2041,7 +2051,7 @@ private:
 
         juce::Colour tc;
         const bool tint = trackColour (tr, tc), fullTint = tint && Settings::get().colourMode.load() == 1;   // 1 tam (başlık + içi), 2 kısmi (sadece başlık)
-        const auto ink = tint ? (tc.interpolatedWith (juce::Colours::black, 0.35f).getPerceivedBrightness() > 0.6f ? juce::Colour (0xff111113) : juce::Colours::white) : Pal::text;
+        const auto ink = tint ? juce::Colours::white : Pal::text;
         if (drawHead)
         {
         const bool dragged = dragMode == 4 && tr == dragTrack;   // sürüklenen kanal belirgin
@@ -2055,8 +2065,8 @@ private:
             g.reduceClipRegion (card, {});
             if (tint)   // track bilgisi: soldan renk, sağa doğru koyulaşan gradient
             {
-                const auto c0 = dragged ? tc.brighter (0.25f) : tc;
-                g.setGradientFill (juce::ColourGradient (c0, hc.getX(), 0.f, c0.interpolatedWith (juce::Colours::black, 0.78f), hc.getRight(), 0.f, false));
+                const auto c0 = tc.interpolatedWith (juce::Colours::black, dragged ? 0.45f : 0.62f);   // koyu: siyahımsı ton
+                g.setGradientFill (juce::ColourGradient (c0, hc.getX(), 0.f, c0.interpolatedWith (juce::Colours::black, 0.8f), hc.getRight(), 0.f, false));
             }
             g.fillRect (hc);
             g.setGradientFill (juce::ColourGradient (juce::Colours::white.withAlpha (0.07f), 0.f, hc.getY(), juce::Colours::white.withAlpha (0.f), 0.f, hc.getY() + 40.f, false));   // üst parlama
@@ -2064,8 +2074,9 @@ private:
         }
         g.setColour (dragged ? Pal::accent.withAlpha (0.8f) : juce::Colours::white.withAlpha (0.07f));
         g.drawRoundedRectangle (hc.reduced (0.5f), 13.5f, 1.f);
-        if (own && ! tint) { g.setColour (Pal::wave.withAlpha (0.22f)); g.fillEllipse ((float) head.getX() + 11.f, (float) head.getY() + 13.f, 13.f, 13.f); }   // aktif track: nokta ışıması
-        g.setColour (tint ? ink.withAlpha (0.85f) : own ? Pal::wave : Pal::faint);
+        const bool hot = sounding.count (tr.get()) && sounding[tr.get()];   // waveform'u şu an duyulan track
+        if (hot) { g.setColour (Pal::wave.withAlpha (0.25f)); g.fillEllipse ((float) head.getX() + 11.f, (float) head.getY() + 13.f, 13.f, 13.f); }
+        g.setColour (hot ? Pal::wave : tint ? ink.withAlpha (0.35f) : Pal::faint);
         g.fillEllipse ((float) head.getX() + 14.f, (float) head.getY() + 16.f, 7.f, 7.f);
         g.setColour (tint ? ink : own ? Pal::text : Pal::dim);
         g.setFont (laneFont());
