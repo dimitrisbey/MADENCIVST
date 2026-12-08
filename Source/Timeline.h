@@ -78,9 +78,10 @@ private:
     bool pair = false, closing = false;
     int hover = -1;
     double born = 0.0, closeAt = 0.0;
-    juce::Image cardShadow, circShadow;
+    juce::Image cardShadow, face;   // face: knob gövdesi (gölge + yuva + disk), tüm daireler için tek görüntü
     juce::Point<int> cardShadowO;
-    int circShadowM = 0;
+    float faceD = 0.f;
+    static constexpr float kFaceM = 14.f;   // görüntünün dairenin çevresinde gölge payı
 
     static juce::Image makeShadow (const juce::Path& p, float alpha, int radius, juce::Point<int> off, juce::Point<int>& origin)
     {
@@ -125,7 +126,7 @@ private:
             const float x = juce::jlimit (6.f, juce::jmax (6.f, W - total - 6.f), anchor.x + 18.f);
             const float y = juce::jlimit (6.f, juce::jmax (6.f, H - d - 6.f), anchor.y - d * 0.5f);
             for (size_t i = 0; i < items.size(); ++i) rects[i] = { x + (float) i * (d + gap), y, d, d };
-            { juce::Point<int> o; juce::Path c; c.addEllipse (20.f, 20.f, d, d); circShadow = makeShadow (c, 0.4f, 9, { 0, 3 }, o); circShadowM = 20 - o.x; }
+            makeFace (d);
             return;
         }
         int nc = 0, np = 0;
@@ -143,7 +144,7 @@ private:
         cardR = { x, y, cwid, ch };
         origin = { x, juce::jlimit (y + 10.f, y + ch - 10.f, anchor.y) };
         { juce::Path cp; cp.addRoundedRectangle (cardR, 24.f); cardShadow = makeShadow (cp, 0.55f, 26, { 0, 10 }, cardShadowO); }
-        { juce::Point<int> o; juce::Path c; c.addEllipse (20.f, 20.f, 50.f, 50.f); circShadow = makeShadow (c, 0.4f, 9, { 0, 3 }, o); circShadowM = 20 - o.x; }
+        makeFace (50.f);
         const float circY = y + pad + topH;
         for (int r = 1; r < crows; ++r) seps.push_back (circY + (float) r * (rowH + rowGap) - rowGap * 0.5f);
         if (np > 0 && nc > 0) seps.push_back (circY + circH + 6.f);
@@ -162,6 +163,35 @@ private:
         }
     }
 
+    // Efekt kartındaki knob'ların gövdesi (renksiz kısmı): çap değişmedikçe bir kez, 2x çözünürlükte çizilir; her dairede yalnızca renkli halka + ikon eklenir
+    void makeFace (float d)
+    {
+        if (face.isValid() && faceD == d) return;
+        faceD = d;
+        const float S = d + 2.f * kFaceM;
+        face = juce::Image (juce::Image::ARGB, (int) (S * 2.f), (int) (S * 2.f), true);
+        juce::Graphics g (face);
+        g.addTransform (juce::AffineTransform::scale (2.f));
+        const juce::Rectangle<float> k (kFaceM, kFaceM, d, d);
+        const float R = d * 0.5f - 3.f;
+        juce::Path track; track.addEllipse (k.reduced (3.f));
+        juce::DropShadow (juce::Colours::black.withAlpha (0.45f), 9, { 0, 3 }).drawForPath (g, track);
+        g.setColour (juce::Colours::black.withAlpha (0.38f));   // halka yuvası
+        g.strokePath (track, juce::PathStrokeType (5.f));
+        g.setColour (juce::Colours::white.withAlpha (0.07f));
+        g.strokePath (track, juce::PathStrokeType (3.f));
+        const auto fc = k.reduced (d * 0.5f - R + 6.f);   // gövde: gölgeli, üstten ışık alan yüzey
+        juce::Path fp; fp.addEllipse (fc);
+        juce::DropShadow (juce::Colours::black.withAlpha (0.6f), 8, { 0, 3 }).drawForPath (g, fp);
+        g.setGradientFill (juce::ColourGradient (Pal::field.brighter (0.36f), fc.getCentreX(), fc.getY(), Pal::card.darker (0.5f), fc.getCentreX(), fc.getBottom(), false));
+        g.fillEllipse (fc);
+        g.setGradientFill (juce::ColourGradient (juce::Colours::white.withAlpha (0.32f), 0.f, fc.getY(), juce::Colours::white.withAlpha (0.03f), 0.f, fc.getBottom(), false));
+        g.drawEllipse (fc.reduced (0.5f), 1.f);
+        const auto dish = fc.reduced (3.f);   // içe çökük disk
+        g.setGradientFill (juce::ColourGradient (juce::Colours::black.withAlpha (0.30f), 0.f, dish.getY(), juce::Colours::white.withAlpha (0.05f), 0.f, dish.getBottom(), false));
+        g.fillEllipse (dish);
+    }
+
     void drawCircle (juce::Graphics& g, int i, float s, float a)
     {
         if (s < 0.02f) return;
@@ -173,16 +203,17 @@ private:
         juce::Graphics::ScopedSaveState ss (g);
         const float k = s * (hov ? 1.07f : 1.f);
         g.addTransform (juce::AffineTransform::scale (k, k, c.x, c.y));
-        juce::Path circ; circ.addEllipse (rc);
         g.setOpacity (a);
-        g.drawImageAt (circShadow, juce::roundToInt (rc.getX()) - circShadowM, juce::roundToInt (rc.getY()) - circShadowM);
-        g.setGradientFill (juce::ColourGradient (it.c1.brighter (hov ? 0.12f : 0.f).withAlpha (a), rc.getX(), rc.getY(),
-                                                 it.c2.withAlpha (a), rc.getRight(), rc.getBottom(), false));
-        g.fillPath (circ);
-        g.setGradientFill (juce::ColourGradient (juce::Colours::white.withAlpha (0.24f * a), 0.f, rc.getY(),
-                                                 juce::Colours::white.withAlpha (0.f), 0.f, rc.getCentreY(), false));
-        g.fillEllipse (rc.reduced (1.5f));
-        g.setColour (juce::Colours::white.withAlpha (a));
+        g.drawImage (face, rc.expanded (kFaceM));   // ortak gövde görüntüsü
+        juce::Path ring; ring.addEllipse (rc.reduced (3.f));   // efekt renginde halka (knob'un değer yayı gibi)
+        if (hov) { g.setColour (it.c1.withAlpha (0.35f * a)); g.strokePath (ring, juce::PathStrokeType (8.f)); }
+        g.setGradientFill (juce::ColourGradient (it.c1.brighter (hov ? 0.6f : 0.4f).withAlpha (a), rc.getX(), rc.getBottom(),
+                                                 it.c2.brighter (0.2f).withAlpha (a), rc.getRight(), rc.getY(), false));
+        g.strokePath (ring, juce::PathStrokeType (3.f));
+        const auto dish = rc.reduced (12.f);   // diske hafif efekt rengi (gövdedeki diskle aynı yer)
+        g.setGradientFill (juce::ColourGradient (it.c1.withAlpha (0.30f * a), 0.f, dish.getY(), it.c2.withAlpha (0.12f * a), 0.f, dish.getBottom(), false));
+        g.fillEllipse (dish);
+        g.setColour ((hov ? juce::Colours::white : Pal::text.withAlpha (0.85f)).withAlpha (a));
         if (pair)
         {
             g.setFont (uiFont (10.5f, true));
@@ -190,7 +221,7 @@ private:
         }
         else
         {
-            g.fillPath (it.icon, it.icon.getTransformToScaleToFit (rc.reduced (rc.getWidth() * 0.27f), true));
+            g.fillPath (it.icon, it.icon.getTransformToScaleToFit (rc.reduced (rc.getWidth() * 0.33f), true));
             g.setColour (Pal::text.withAlpha (0.92f * a));
             g.setFont (uiFont (11.f));
             g.drawText (it.label, cell.withTop (rc.getBottom() + 4.f).toNearestInt(), juce::Justification::centredTop, true);

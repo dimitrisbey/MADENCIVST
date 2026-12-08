@@ -426,6 +426,8 @@ struct MadenciLook : juce::LookAndFeel_V4
         g.drawRoundedRectangle (0.5f, 0.5f, (float) w - 1.f, (float) h - 1.f, 9.f, 1.f);
     }
 
+    float getCallOutBoxCornerSize (const juce::CallOutBox&) override { return 22.f; }   // FxCard ile aynı köşe
+
     void drawCallOutBoxBackground (juce::CallOutBox& box, juce::Graphics& g, const juce::Path& path, juce::Image& cache) override
     {
         if (cache.isNull())   // gölge bir kez çizilir (CallOutBox boyut değişince önbelleği sıfırlar): geniş ortam + sıkı temas gölgesi

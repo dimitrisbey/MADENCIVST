@@ -432,24 +432,34 @@ struct RvBubble : juce::Component
     explicit RvBubble (FxCard& c)
     {
         for (int i = 0; i < 3; ++i) { k[i] = &c.k[FxCard::kRvK + i]; addAndMakeVisible (*k[i]); }
-        setSize (2 * 16 + 3 * 84 + 2 * 10, 30 + 112 + 10);
+        col = c.accent;
+        getProperties().set ("accent", (juce::int64) col.getARGB());   // callout çerçevesi efekt rengiyle ışır (Look.h)
+        setSize (2 * 16 + 3 * 84 + 2 * 10, 40 + 112 + 10);
     }
     ~RvBubble() override { for (auto& x : k) if (x != nullptr) { removeChildComponent (x.getComponent()); x->setVisible (false); } }
 
     void paint (juce::Graphics& g) override
     {
-        g.setColour (Pal::dim);
-        g.setFont (uiFont (11.f, true).withExtraKerningFactor (0.08f));
-        g.drawText ("REVERB", getLocalBounds().removeFromTop (28).reduced (16, 0), juce::Justification::centredLeft, false);
+        // başlık: FxCard'daki gibi renkli nokta + ince ayırıcı
+        g.setColour (col.withAlpha (0.28f));
+        g.fillEllipse (16.f, 12.f, 14.f, 14.f);
+        g.setColour (col);
+        g.fillEllipse (19.f, 15.f, 8.f, 8.f);
+        g.setColour (Pal::text);
+        g.setFont (uiFont (15.f, true));
+        g.drawText ("REVERB", 38, 7, getWidth() - 54, 24, juce::Justification::centredLeft, false);
+        g.setColour (juce::Colours::white.withAlpha (0.06f));
+        g.fillRect (16.f, 34.f, (float) getWidth() - 32.f, 1.f);
     }
     void resized() override
     {
-        auto r = getLocalBounds().reduced (16, 0).withTrimmedTop (30).withHeight (112);
+        auto r = getLocalBounds().reduced (16, 0).withTrimmedTop (40).withHeight (112);
         for (auto& x : k) if (x != nullptr) { x->setBounds (r.removeFromLeft (84)); r.removeFromLeft (10); }
     }
 
 private:
     juce::Component::SafePointer<Knob> k[3];
+    juce::Colour col;
 };
 
 // Otomasyon penceresi: küçük = knob'un yanında callout; çentikle aynı pencerede büyür (plugin ekranının ortası) / küçülür
@@ -460,7 +470,8 @@ static void showAutoEditor (std::shared_ptr<TrackState> t, const Effect& e, int 
     auto ae = std::make_unique<AutoEditor> (t, e, ki, sub, ttl, top, bot);
     ae->playU = playU; ae->onScrub = scrub; ae->onSpace = space; ae->onBig = onBig; ae->ed = ed; ae->target = target;
     juce::Component::SafePointer<AutoEditor> sp (ae.get());
-    juce::CallOutBox::launchAsynchronously (std::move (ae), target, nullptr);
+    auto& box = juce::CallOutBox::launchAsynchronously (std::move (ae), target, nullptr);
+    if (ed != nullptr) box.setLookAndFeel (&ed->getLookAndFeel());   // masaüstündeki kutu editörün görünümünü almaz: kart çerçevesi (Look.h) için verilir
     juce::MessageManager::callAsync ([sp] { if (sp != nullptr) sp->grabKeyboardFocus(); });   // Boşluk için klavye odağı
 }
 
@@ -565,7 +576,7 @@ void MadenciEditor::bindCard (int ci)
     c.k[9].onClick = [this, ci]   // Reverb'e tek tık: Decay / Pre-Delay / Size baloncuğu
     {
         auto& cc = *panel.cards[(size_t) ci];
-        juce::CallOutBox::launchAsynchronously (std::make_unique<RvBubble> (cc), cc.k[9].getScreenBounds(), nullptr);
+        juce::CallOutBox::launchAsynchronously (std::make_unique<RvBubble> (cc), cc.k[9].getScreenBounds(), nullptr).setLookAndFeel (&getLookAndFeel());
     };
     c.notes.onPick = [this, ci] (int d) { editCard (ci, [d] (Effect& f) { f.div = d; }); };
     c.fanNotes.onPick = [this, ci] (int d) { editCard (ci, [d] (Effect& f) { f.fanDiv = d; }); };
