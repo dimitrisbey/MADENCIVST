@@ -60,6 +60,8 @@ struct Pop : juce::Component, private juce::Timer
         g.fillPath (cp);
         g.setColour (juce::Colours::white.withAlpha (0.09f * a));
         g.strokePath (cp, juce::PathStrokeType (1.f));
+        g.setColour (juce::Colours::white.withAlpha (0.08f * a));   // satır / bölüm ayırıcıları
+        for (auto sy : seps) g.fillRect (juce::Rectangle<float> (cardR.getX() + 16.f, sy - 0.5f, cardR.getWidth() - 32.f, 1.f));
         for (size_t i = 0; i < items.size(); ++i)
         {
             if (items[i].pill) { drawPill (g, (int) i, a); continue; }
@@ -72,6 +74,7 @@ private:
     juce::Point<float> anchor, origin;
     juce::Rectangle<float> cardR;
     std::vector<juce::Rectangle<float>> rects;
+    std::vector<float> seps;   // ayırıcı çizgilerin y'leri
     bool pair = false, closing = false;
     int hover = -1;
     double born = 0.0, closeAt = 0.0;
@@ -115,6 +118,7 @@ private:
     {
         const float W = (float) getWidth(), H = (float) getHeight();
         rects.assign (items.size(), {});
+        seps.clear();
         if (pair)
         {
             const float d = 66.f, gap = 10.f, total = (float) items.size() * d + ((float) items.size() - 1.f) * gap;
@@ -129,26 +133,31 @@ private:
         for (auto& it : items) (it.top ? nt : it.pill ? np : nc)++;
         constexpr int kCols = 3;   // daireler üçerli, alt alta
         const int cols = juce::jmax (1, juce::jmin (kCols, nc)), crows = juce::jmax (1, (nc + kCols - 1) / kCols);
-        const float pad = 16.f, cw = 90.f, d = 50.f, rowH = d + 22.f, rowGap = 6.f;
+        const float pad = 16.f, cw = 90.f, d = 50.f, rowH = d + 22.f, rowGap = 10.f;
         const float cwid = (float) cols * cw + 2.f * pad, ph = 30.f;
         const float circH = (float) crows * rowH + (float) (crows - 1) * rowGap;
         const float topH = nt > 0 ? (float) nt * (ph + 6.f) : 0.f;
-        const float ch = pad + topH + circH + (np > 0 ? 6.f + (float) np * (ph + 6.f) : 0.f) + pad - 6.f;
+        const float ch = pad + topH + circH + (np > 0 ? 12.f + (float) np * (ph + 6.f) : 0.f) + pad - 6.f;
         const float x = juce::jlimit (6.f, juce::jmax (6.f, W - cwid - 6.f), anchor.x + 14.f);
         const float y = juce::jlimit (6.f, juce::jmax (6.f, H - ch - 6.f), anchor.y - 12.f);
         cardR = { x, y, cwid, ch };
         origin = { x, juce::jlimit (y + 10.f, y + ch - 10.f, anchor.y) };
         { juce::Path cp; cp.addRoundedRectangle (cardR, 24.f); cardShadow = makeShadow (cp, 0.55f, 26, { 0, 10 }, cardShadowO); }
         { juce::Point<int> o; juce::Path c; c.addEllipse (20.f, 20.f, 50.f, 50.f); circShadow = makeShadow (c, 0.4f, 9, { 0, 3 }, o); circShadowM = 20 - o.x; }
+        const float circY = y + pad + topH;
+        for (int r = 1; r < crows; ++r) seps.push_back (circY + (float) r * (rowH + rowGap) - rowGap * 0.5f);
+        if (np > 0 && nc > 0) seps.push_back (circY + circH + 6.f);
+        const int lastN = nc % kCols;   // eksik son satır: 1 öğe ortada, 2 öğe sol + sağ
         int ci = 0, pi = 0, ti = 0;
         for (size_t i = 0; i < items.size(); ++i)
         {
             if (items[i].top) rects[i] = { x + pad, y + pad + (float) ti++ * (ph + 6.f), cwid - 2.f * pad, ph };
-            else if (items[i].pill) rects[i] = { x + pad, y + pad + topH + circH + 4.f + (float) pi++ * (ph + 6.f), cwid - 2.f * pad, ph };
+            else if (items[i].pill) rects[i] = { x + pad, circY + circH + 12.f + (float) pi++ * (ph + 6.f), cwid - 2.f * pad, ph };
             else
             {
-                const int col = ci % kCols, row = ci / kCols; ++ci;
-                rects[i] = { x + pad + (float) col * cw, y + pad + topH + (float) row * (rowH + rowGap), cw, rowH };
+                int col = ci % kCols; const int row = ci / kCols; ++ci;
+                if (nc > kCols && row == crows - 1) col = lastN == 1 ? 1 : lastN == 2 ? col * 2 : col;
+                rects[i] = { x + pad + (float) col * cw, circY + (float) row * (rowH + rowGap), cw, rowH };
             }
         }
     }
@@ -209,6 +218,73 @@ private:
     }
 };
 
+// İsim kutusu (preset kaydet / yeniden adlandır): karartılmış arka plan, ortada gölgeli kart. Enter onaylar, Esc / dışarı tık kapatır.
+struct NameBox : juce::Component
+{
+    NameBox()
+    {
+        ed.setFont (uiFont (15.f));
+        ed.setIndents (14, 11);
+        ed.setColour (juce::TextEditor::backgroundColourId, Pal::bg);
+        ed.setColour (juce::TextEditor::outlineColourId, juce::Colours::white.withAlpha (0.08f));
+        ed.onReturnKey = [this] { commit(); };
+        ed.onEscapeKey = [this] { setVisible (false); };
+        ok.getProperties().set ("primary", true);
+        ok.onClick = [this] { commit(); };
+        cancel.setButtonText (TR ("İPTAL"));
+        cancel.onClick = [this] { setVisible (false); };
+        addAndMakeVisible (ed); addAndMakeVisible (ok); addAndMakeVisible (cancel);
+    }
+
+    void open (const juce::String& t, const juce::String& text, std::function<void (const juce::String&)> cb)
+    {
+        title = t; onOk = std::move (cb); ok.setButtonText (TR ("KAYDET")); ed.setText (text, false);
+        setVisible (true); toFront (false); resized();
+        ed.grabKeyboardFocus(); ed.selectAll();
+    }
+
+    void resized() override
+    {
+        card = getLocalBounds().toFloat().withSizeKeepingCentre (340.f, 166.f);
+        auto r = card.reduced (22.f).withTrimmedTop (30.f);
+        ed.setBounds (r.removeFromTop (42.f).toNearestInt());
+        auto b = r.withTrimmedTop (16.f).removeFromTop (34.f);
+        ok.setBounds (b.removeFromRight (110.f).toNearestInt());
+        cancel.setBounds (b.withTrimmedRight (10.f).removeFromRight (90.f).toNearestInt());
+    }
+
+    void paint (juce::Graphics& g) override
+    {
+        g.fillAll (juce::Colours::black.withAlpha (0.45f));
+        juce::Path cp; cp.addRoundedRectangle (card, 20.f);
+        juce::DropShadow (juce::Colours::black.withAlpha (0.6f), 32, { 0, 12 }).drawForPath (g, cp);
+        g.setGradientFill (juce::ColourGradient (Pal::card.brighter (0.06f), 0.f, card.getY(), Pal::card.darker (0.15f), 0.f, card.getBottom(), false));
+        g.fillPath (cp);
+        g.setColour (juce::Colours::white.withAlpha (0.09f));
+        g.strokePath (cp, juce::PathStrokeType (1.f));
+        g.setColour (Pal::text);
+        g.setFont (uiFont (14.f, true).withExtraKerningFactor (0.04f));
+        g.drawText (title, card.reduced (22.f).removeFromTop (20.f), juce::Justification::centredLeft, true);
+    }
+
+    void mouseDown (const juce::MouseEvent& e) override { if (! card.contains (e.position)) setVisible (false); }
+
+private:
+    juce::String title;
+    juce::Rectangle<float> card;
+    juce::TextEditor ed;
+    juce::TextButton ok, cancel;
+    std::function<void (const juce::String&)> onOk;
+
+    void commit()
+    {
+        const auto n = ed.getText().trim();
+        if (n.isEmpty()) return;
+        setVisible (false);
+        if (onOk) onOk (n);
+    }
+};
+
 class TimelineComponent : public juce::Component, private juce::Timer
 {
 public:
@@ -223,6 +299,7 @@ public:
         renameBox.onReturnKey = renameBox.onFocusLost = [this] { commitRename(); };
         renameBox.onEscapeKey = [this] { renaming = nullptr; renameBox.setVisible (false); };
         addChildComponent (renameBox);
+        addChildComponent (nameBox);
         startTimerHz (60);
     }
     ~TimelineComponent() override { cancelJob(); ownTrack->calib = false; stopTimer(); }
@@ -894,11 +971,12 @@ public:
     }
 
     bool popVisible() const { return pop.isVisible(); }
-    void resized() override { pop.setBounds (getLocalBounds()); }
+    void resized() override { pop.setBounds (getLocalBounds()); nameBox.setBounds (getLocalBounds()); }
 
 private:
     static constexpr int headerW = 148, rulerH = 30;
     Pop pop;
+    NameBox nameBox;
     juce::TextEditor renameBox;
     std::shared_ptr<TrackState> renaming;
     void commitRename()
@@ -1625,13 +1703,41 @@ private:
         return laneIndexAt (visibleTracks(), y);
     }
 
+    // Ekleme penceresi: efektler sabit sırayla, kendi renkleri siyaha doğru koyulaşır; altta KAYDEDİLENLER
+    static void addFxItems (std::vector<Pop::Item>& it)
+    {
+        for (int i : { ReverseReverb, Stutter, Delay, TapeStop, Fan, Wider, Phone, Harmony, Thick, Burn })
+        {
+            const juce::Colour c (fxInfo (i).colour);
+            it.push_back ({ TR (fxInfo (i).name), Icon::fx (i), c.interpolatedWith (juce::Colours::black, 0.2f), c.interpolatedWith (juce::Colours::black, 0.7f), 10 + i });
+        }
+        it.push_back ({ TR ("KAYDEDİLENLER ") + juce::String ((int) Presets::get().list.size()), {}, juce::Colour (0xff6b4423), juce::Colour (0xff3d2412), 200, true });
+    }
+
     // EKLE: efekt listesi açılır, seçilen efekt (Fan hariç) ana efektin altına katman olarak eklenir. Fan, ana efektin kendi FAN alanlarını açar (arkasından seri uygulanır).
     void showAddMenu (std::vector<std::pair<std::shared_ptr<TrackState>, int>> group, juce::Point<int> p)
     {
         std::vector<Pop::Item> it;
-        for (int i = 0; i < NumFx; ++i) it.push_back ({ TR (fxInfo (i).name), Icon::fx (i), juce::Colour (0xff8e8e93), juce::Colour (0xff58585d), 10 + i });
-        pop.onPick = [this, group] (int r)
+        addFxItems (it);
+        pop.onPick = [this, group, p] (int r)
         {
+            if (r == 200)
+            {
+                showPresetMenu ([this, group] (const Effect& fx)
+                {
+                    for (auto& gi : group)
+                        modify (gi.first, gi.second, [fx] (Effect& f)
+                        {
+                            if (fx.type == Fan) { f.fan = true; return; }
+                            auto s = fx; s.start = f.start; s.length = f.length; renewIds (s);
+                            auto subs = std::move (s.subs); s.subs.clear();
+                            f.subs.push_back (std::move (s));
+                            for (auto& x : subs) { x.start = f.start; x.length = f.length; f.subs.push_back (std::move (x)); }
+                        });
+                    if (onSelectionChanged) onSelectionChanged();
+                }, p);
+                return;
+            }
             FxHistory::Group grp;
             for (auto& gi : group)
                 modify (gi.first, gi.second, [type = r - 10] (Effect& f)
@@ -1650,15 +1756,7 @@ private:
         Effect src; bool found = false;
         for (auto& f : *t->getEffects()) if (f.id == id) { src = f; found = true; }
         if (! found) return;
-        auto* w = new juce::AlertWindow (TR ("PRESET KAYDET"), TR ("Preset adı:"), juce::MessageBoxIconType::NoIcon, this);
-        w->addTextEditor ("n", TR (fxInfo (src.type).name));
-        w->addButton (TR ("KAYDET"), 1, juce::KeyPress (juce::KeyPress::returnKey));
-        w->addButton (TR ("İPTAL"), 0, juce::KeyPress (juce::KeyPress::escapeKey));
-        w->enterModalState (true, juce::ModalCallbackFunction::create ([w, src] (int r)
-        {
-            const auto n = w->getTextEditorContents ("n").trim();
-            if (r == 1 && n.isNotEmpty()) Presets::get().add (n, src);
-        }), true);
+        nameBox.open (TR ("PRESET KAYDET"), TR (fxInfo (src.type).name), [src] (const juce::String& n) { Presets::get().add (n, src); });
     }
 
     // Kaydedilenler: presetler efekt olarak açılır, seçileni apply uygular
@@ -1686,16 +1784,11 @@ private:
         {
             if (sp == nullptr || r == 0) return;
             if (r == 2) { Presets::get().remove (i); sp->showPresetMenu (apply, p); return; }
-            auto* w = new juce::AlertWindow (TR ("PRESET ADI"), TR ("Yeni ad:"), juce::MessageBoxIconType::NoIcon, sp.getComponent());
-            w->addTextEditor ("n", Presets::get().list[(size_t) i].name);
-            w->addButton (TR ("KAYDET"), 1, juce::KeyPress (juce::KeyPress::returnKey));
-            w->addButton (TR ("İPTAL"), 0, juce::KeyPress (juce::KeyPress::escapeKey));
-            w->enterModalState (true, juce::ModalCallbackFunction::create ([w, sp, i, apply, p] (int res)
+            sp->nameBox.open (TR ("YENİDEN ADLANDIR"), Presets::get().list[(size_t) i].name, [sp, i, apply, p] (const juce::String& n)
             {
-                const auto n = w->getTextEditorContents ("n").trim();
-                if (res == 1 && n.isNotEmpty()) Presets::get().rename (i, n);
+                Presets::get().rename (i, n);
                 if (sp != nullptr) sp->showPresetMenu (apply, p);
-            }), true);
+            });
         });
     }
 
@@ -1713,32 +1806,14 @@ private:
             for (auto& gi : group)
                 for (auto& f : *gi.first->getEffects())
                     if (f.id == gi.second && ! f.muted) allMuted = false;
-            it.push_back ({ TR ("KAYDEDİLENLER ") + juce::String ((int) Presets::get().list.size()), {}, juce::Colour (0xff30d158), juce::Colour (0xff248a3d), 200, true, true });
-            it.push_back ({ TR ("EKLE"), Icon::plus(), juce::Colour (0xff64d2ff), juce::Colour (0xff0a84ff), 5 });
-            it.push_back ({ TR ("KAYDET"), Icon::save(), juce::Colour (0xff30d158), juce::Colour (0xff248a3d), 6 });
+            it.push_back ({ TR ("EKLE"), Icon::plus(), juce::Colour (0xffe0761a), juce::Colour (0xff6e3104), 5 });
+            it.push_back ({ TR ("KAYDET"), Icon::save(), juce::Colour (0xffd9a80f), juce::Colour (0xff644c00), 6 });
             it.push_back ({ TR (allMuted ? "SESİ AÇ" : "SUSTUR"), Icon::speaker(), g1, g2, 1 });
-            it.push_back ({ TR ("SİL"), Icon::trash(), juce::Colour (0xffff6961), juce::Colour (0xffd70015), 2 });
+            it.push_back ({ TR ("SİL"), Icon::trash(), juce::Colour (0xff9e1f36), juce::Colour (0xff42070f), 2 });
             pop.onPick = [this, group, allMuted, p, track, id] (int r)
             {
                 if (r == 5) { showAddMenu (group, p); return; }
                 if (r == 6) { askPresetName (track, id); return; }
-                if (r == 200)
-                {
-                    showPresetMenu ([this, group] (const Effect& fx)
-                    {
-                        for (auto& gi : group)
-                            modify (gi.first, gi.second, [fx] (Effect& f)
-                            {
-                                if (fx.type == Fan) { f.fan = true; return; }
-                                auto s = fx; s.start = f.start; s.length = f.length; renewIds (s);
-                                auto subs = std::move (s.subs); s.subs.clear();
-                                f.subs.push_back (std::move (s));
-                                for (auto& x : subs) { x.start = f.start; x.length = f.length; f.subs.push_back (std::move (x)); }
-                            });
-                        if (onSelectionChanged) onSelectionChanged();
-                    }, p);
-                    return;
-                }
                 FxHistory::Group grp;
                 if (r == 1) { for (auto& gi : group) modify (gi.first, gi.second, [allMuted] (Effect& f) { f.muted = ! allMuted; }); }
                 else deleteSelected();
@@ -1746,9 +1821,8 @@ private:
             pop.open (std::move (it), false, p.toFloat());
             return;
         }
-        for (int i = 0; i < NumFx; ++i) it.push_back ({ TR (fxInfo (i).name), Icon::fx (i), g1, g2, 10 + i });
+        addFxItems (it);
         if (anyEffects()) it.push_back ({ TR (allMuted() ? "BÜTÜN EFEKTLERİ AÇ" : "BÜTÜN EFEKTLERİ SUSTUR"), {}, g1, g2, 100, true });
-        it.push_back ({ TR ("KAYDEDİLENLER ") + juce::String ((int) Presets::get().list.size()), {}, juce::Colour (0xff30d158), juce::Colour (0xff248a3d), 200, true, true });
         pop.onPick = [this, track, t, p] (int r)
         {
             FxHistory::Group grp;

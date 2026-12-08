@@ -176,7 +176,7 @@ void MadenciProcessor::allocDsp()
         for (int c = 0; c < 2; ++c)
         {
             L->phn[c].prepare (sr); L->sphn[c].prepare (sr);
-            for (auto& X : L->xfx) { X.brn[c].prepare (sr); X.wid.prepare (sr); X.voc.prepare (sr); }
+            for (auto& X : L->xfx) { X.brn[c].prepare (sr); X.wid.prepare (sr); }
             L->dk1[c].set (false, 800.0, sr); L->dk2[c].set (false, 800.0, sr); L->sdk1[c].set (false, 800.0, sr); L->sdk2[c].set (false, 800.0, sr);
         }
     for (auto& L : lanes) for (auto& S : L->rvs) S.rv.setSampleRate (sr);   // bellek burada ayrılır, audio thread'de değil
@@ -194,7 +194,7 @@ void MadenciProcessor::resetDsp()
         for (auto& S : L->rvs) { S.id = 0; S.fed = false; S.in[0] = S.in[1] = 0.f; S.amt = -1.f; S.rv.reset(); }
         for (int c = 0; c < 2; ++c) { L->phn[c].reset(); L->dk1[c].reset(); L->dk2[c].reset(); L->sphn[c].reset(); L->sdk1[c].reset(); L->sdk2[c].reset(); }
         L->phoneOn = L->darkOn = L->sphoneOn = L->sdarkOn = false;
-        for (auto& X : L->xfx) X.on[0] = X.on[1] = X.on[2] = false;
+        for (auto& X : L->xfx) X.on[0] = X.on[1] = false;
     }
 }
 
@@ -392,7 +392,7 @@ bool MadenciProcessor::readSrc (Lane& L, juce::int64 s, juce::int64 n, float* ds
     return L.state->captured (s, n) && L.state->readAudio (s, n, dst);
 }
 
-// Scale otomatik (scaleAuto) olan Harmony / Vocoder efektlerinin key'ini kaynak sesten bulur, knob'u oraya çeker (geçmişe yazılmaz)
+// Scale otomatik (scaleAuto) olan Harmony efektlerinin key'ini kaynak sesten bulur, knob'u oraya çeker (geçmişe yazılmaz)
 void MadenciProcessor::detectKeys (Lane& L)
 {
     auto& st = *L.state;
@@ -400,7 +400,7 @@ void MadenciProcessor::detectKeys (Lane& L)
     std::unordered_map<int, int> found;
     auto visit = [&] (const Effect& f, const Effect& host)
     {
-        if ((f.type != Harmony && f.type != Vocoder) || ! f.scaleAuto) return;
+        if (f.type != Harmony || ! f.scaleAuto) return;
         const auto s = (juce::int64) std::llround (host.start * sr), n = (juce::int64) std::llround (juce::jmin (host.length, 20.0) * sr);
         if (n < (juce::int64) (0.3 * sr)) return;
         std::vector<float> src ((size_t) n);
@@ -742,9 +742,8 @@ void MadenciProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
                     L.live.back().gi = cgi; L.live.back().sub = sub; L.live.back().aRv = hasCurve (e, 9);
                     if (e.type == Thick) { L.live.back().ratio = std::pow (2.f, e.p[0] / 12.f); L.live.back().aPitch = hasCurve (e, 0); }
                     if (e.type == Phone) { L.live.back().pm = juce::jlimit (0, 3, e.mode); L.live.back().aMode = hasCurve (e, 5); }   // karakter: knob değeri / otomasyon
-                    if (e.type == Burn || e.type == Vocoder) { L.live.back().pm = juce::jlimit (0, 3, e.mode); L.live.back().aMode = hasCurve (e, 5); }
+                    if (e.type == Burn) { L.live.back().pm = juce::jlimit (0, 3, e.mode); L.live.back().aMode = hasCurve (e, 5); }
                     if (e.type == Wider || e.type == Burn) L.live.back().aPitch = hasCurve (e, 0);   // Genişlik / Sıcaklık otomasyonu
-                    if (e.type == Vocoder) { L.live.back().aScale = hasCurve (e, 13); L.live.back().bands = juce::jlimit (4, 32, juce::roundToInt (autoKnob (e, 0, 0.0))); }   // Bant sayısı efekt başındaki değerle
                     if (e.type == TapeStop) L.live.back().rel = autoKnob (e, 1, 1.0);   // geri açılma süresi: eğrinin bitiş değeri
                     L.live.back().pp = e.pingPong && mainCh > 1;   // mono kanalda ping pong anlamsız
                     if (e.type == Delay)
@@ -908,7 +907,7 @@ void MadenciProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
             }
 
             bool tAct = false, dkAct = false, phAct = false, stAct = false, sdAct = false, spAct = false;   // s*: alt efektlerin durumu
-            bool xAct[2][3] = {};   // Wider / Burn / Vocoder: [alt efekt][tip]
+            bool xAct[2][2] = {};   // Wider / Burn: [alt efekt][tip]
             for (const auto& v : L.live)
             {
                 if (tin < v.a || tin >= v.b) continue;
@@ -986,32 +985,26 @@ void MadenciProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
                     const int pm = v.aMode ? juce::jlimit (0, 3, juce::roundToInt (autoKnob (e, 5, ((double) tin - v.mod.a) * v.mod.invLen))) : v.pm;
                     for (int c = 0; c < 2; ++c) { PH[c].setMode (pm); s[c] = PH[c].process (xin[c]) * e.p[0]; }
                 }
-                else if (e.type == Wider || e.type == Burn || e.type == Vocoder)
+                else if (e.type == Wider || e.type == Burn)
                 {
                     auto& X = L.xfx[v.sub ? 1 : 0]; const int xi = e.type - Wider;
                     xAct[v.sub ? 1 : 0][xi] = true;
                     if (! X.on[xi])
                     {
                         X.on[xi] = true;
-                        if (e.type == Wider) X.wid.reset(); else if (e.type == Burn) { X.brn[0].reset(); X.brn[1].reset(); } else X.voc.reset();
+                        if (e.type == Wider) X.wid.reset(); else { X.brn[0].reset(); X.brn[1].reset(); }
                     }
-                    const double xa = v.aPitch || v.aMode || v.aScale ? ((double) tin - v.mod.a) * v.mod.invLen : 0.0;   // otomasyon konumu
+                    const double xa = v.aPitch || v.aMode ? ((double) tin - v.mod.a) * v.mod.invLen : 0.0;   // otomasyon konumu
                     if (e.type == Wider)
                     {
                         s[0] = xin[0]; s[1] = xin[1];
                         if (mainCh > 1) X.wid.process (s[0], s[1], juce::jlimit (0.f, 1.f, (v.aPitch ? autoKnob (e, 0, xa) : e.p[0]) * 0.01f));   // mono kanalda genişletme anlamsız
                     }
-                    else if (e.type == Burn)
+                    else
                     {
                         const float h = juce::jlimit (0.f, 1.f, (v.aPitch ? autoKnob (e, 0, xa) : e.p[0]) * 0.01f);
                         const bool beast = (v.aMode ? juce::roundToInt (autoKnob (e, 5, xa)) : v.pm) >= 1;
                         for (int c = 0; c < 2; ++c) { X.brn[c].setup (h, beast); s[c] = X.brn[c].process (xin[c]); }
-                    }
-                    else
-                    {
-                        const int vm = v.aMode ? juce::jlimit (0, 3, juce::roundToInt (autoKnob (e, 5, xa))) : v.pm;
-                        const int sc = v.aScale ? juce::jlimit (0, 23, juce::roundToInt (autoKnob (e, 13, xa))) : e.scale;
-                        X.voc.process (xin[0], xin[1], s[0], s[1], vm, sc, v.bands);
                     }
                     s[0] *= e.p[1]; s[1] *= e.p[1];
                 }
@@ -1040,7 +1033,7 @@ void MadenciProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
             if (! stAct) L.sthickId = -1;
             if (! sdAct) L.sdarkOn = false;
             if (! spAct) L.sphoneOn = false;
-            for (int k = 0; k < 2; ++k) for (int j = 0; j < 3; ++j) if (! xAct[k][j]) L.xfx[k].on[j] = false;
+            for (int k = 0; k < 2; ++k) for (int j = 0; j < 2; ++j) if (! xAct[k][j]) L.xfx[k].on[j] = false;
             if (L.sring[0].size() > 0 && tin >= 0) for (int c = 0; c < 2; ++c) L.sring[c][(size_t) (tin & L.ringMask)] = gs[c];   // ana efektlerin ürettiği ses (alt Delay / Tape Stop için)
 
             if (li == 0 && calib && tin >= 0)   // senkron kalibrasyonu: her tam saniyede kısa tık, arayüz de aynı anda yanıp söner
@@ -1195,7 +1188,7 @@ Effect readEffect (const juce::XmlElement& x, int ver)
         e.div = oldDiv[juce::jlimit (0, 2, x.getIntAttribute ("div", 1))];
     }
     for (auto* sx : x.getChildWithTagNameIterator ("SUB"))
-        if (sx->getIntAttribute ("type") != Fan) e.subs.push_back (readEffect (*sx, ver));
+        if (const int st = sx->getIntAttribute ("type"); st != Fan && st < NumFx) e.subs.push_back (readEffect (*sx, ver));
     return e;
 }
 
@@ -1203,7 +1196,7 @@ static std::vector<Effect> readFx (const juce::XmlElement& xml, int ver)
 {
     std::vector<Effect> v;
     for (auto* x : xml.getChildWithTagNameIterator ("FX"))
-        v.push_back (readEffect (*x, ver));
+        if (x->getIntAttribute ("type") < NumFx) v.push_back (readEffect (*x, ver));   // silinmiş efekt tipleri (eski Vocoder) atlanır
     return v;
 }
 

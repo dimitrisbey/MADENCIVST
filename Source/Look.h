@@ -201,12 +201,6 @@ namespace Icon
         p.closeSubPath();
         return p;
     }
-    inline juce::Path bars()      // vocoder bantları: farklı yükseklikte çubuklar
-    {
-        juce::Path p; const float h[] = { .30f, .62f, .86f, .50f, .72f, .38f };
-        for (int i = 0; i < 6; ++i) p.addRoundedRectangle (.08f + .15f * (float) i, .5f - h[i] * .5f, .09f, h[i], .04f);
-        return p;
-    }
     inline juce::Path crowd()     // kalabalık: üç kafa
     {
         juce::Path p;
@@ -287,7 +281,7 @@ namespace Icon
     }
 }
 
-namespace Icon { inline juce::Path fx (int t) { return t == ReverseReverb ? swell() : t == Stutter ? repeat() : t == Thick ? layers() : t == TapeStop ? reel() : t == Delay ? delay() : t == Phone ? phone() : t == Harmony ? crowd() : t == Wider ? wider() : t == Burn ? flame() : t == Vocoder ? bars() : fan(); } }
+namespace Icon { inline juce::Path fx (int t) { return t == ReverseReverb ? swell() : t == Stutter ? repeat() : t == Thick ? layers() : t == TapeStop ? reel() : t == Delay ? delay() : t == Phone ? phone() : t == Harmony ? crowd() : t == Wider ? wider() : t == Burn ? flame() : fan(); } }
 
 struct IconButton : juce::Button
 {
