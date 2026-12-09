@@ -216,6 +216,12 @@ MadenciProcessor::Key MadenciProcessor::keyOf (const Effect& e, double bpm) cons
         k.div = juce::jlimit (0, 23, juce::roundToInt (autoKnob (e, 13, 0.0)));
         k.rv = juce::jlimit (0.f, 1.f, autoKnob (e, 1, 0.0) * 0.01f); k.b = juce::jlimit (0.f, 1.f, autoKnob (e, 12, 0.0));
     }
+    else if (e.type == Thick)
+    {
+        k.a = e.p[0]; k.b = e.formant; k.div = e.scale;
+        k.ch = 1469598103934665603ull;   // FNV-1a: eğriler değişince yeniden render
+        for (int ki : { 0, 11 }) for (float v : e.ac[ki]) { std::uint32_t u; std::memcpy (&u, &v, 4); k.ch = (k.ch ^ u) * 1099511628211ull; }
+    }
     else { k.a = (float) stutterReps (e, bpm); k.div = e.div; k.bpm = bpm; k.rv = autoKnob (e, 9, 0.0); k.rd = autoKnob (e, 14, 0.0); k.rp = autoKnob (e, 15, 0.0); k.rs = autoKnob (e, 16, 0.0); }
     return k;
 }
@@ -359,7 +365,7 @@ void MadenciProcessor::refreshPreps (Lane& L)
         if (const auto it = byId.find (e.id); it != byId.end()) p = it->second;
         // Kaynak ring'de varsa (ileri bakış: host sesi kLookSec önden verir) efekt koyulduğu / değiştirildiği anda render edilir. Tarama yok.
         if ((p == nullptr || ! (p->key == k) || force) && k.n > 0)
-            if (auto n = e.type == ReverseReverb ? renderSwell (L, e, k, p) : e.type == Harmony ? renderHarmony (L, e, k, p) : renderStutter (L, e, k, p)) { if (n != p) changed = true; p = n; }
+            if (auto n = e.type == ReverseReverb ? renderSwell (L, e, k, p) : e.type == Harmony ? renderHarmony (L, e, k, p) : e.type == Thick ? renderThick (L, e, k, p) : renderStutter (L, e, k, p)) { if (n != p) changed = true; p = n; }
         if (p != nullptr) { next.push_back (p); nextIds.insert (p->id); }
         st.setReady (e.id, p != nullptr && p->key == k);   // soluk = kaynak henüz hiç duyulmadı
     }
@@ -396,7 +402,7 @@ bool MadenciProcessor::readSrc (Lane& L, juce::int64 s, juce::int64 n, float* ds
     return L.state->captured (s, n) && L.state->readAudio (s, n, dst);
 }
 
-// Scale otomatik (scaleAuto) olan Harmony efektlerinin key'ini kaynak sesten bulur, knob'u oraya çeker (geçmişe yazılmaz)
+// Scale otomatik (scaleAuto) olan Harmony / Kalın Ses efektlerinin key'ini kaynak sesten bulur, knob'u oraya çeker (geçmişe yazılmaz)
 void MadenciProcessor::detectKeys (Lane& L)
 {
     auto& st = *L.state;
@@ -404,7 +410,7 @@ void MadenciProcessor::detectKeys (Lane& L)
     std::unordered_map<int, int> found;
     auto visit = [&] (const Effect& f, const Effect& host)
     {
-        if (f.type != Harmony || ! f.scaleAuto) return;
+        if ((f.type != Harmony && f.type != Thick) || ! f.scaleAuto) return;
         const auto s = (juce::int64) std::llround (host.start * sr), n = (juce::int64) std::llround (juce::jmin (host.length, 20.0) * sr);
         if (n < (juce::int64) (0.3 * sr)) return;
         std::vector<float> src ((size_t) n);
@@ -496,6 +502,7 @@ juce::int64 MadenciProcessor::prepAfter (const Key& k) const
 {
     if (k.type == ReverseReverb) return k.n;
     if (k.type == Harmony) return k.n + (juce::int64) std::llround (kHarmonyTail * sr);
+    if (k.type == Thick) return k.n;
     return stutterTail (k);
 }
 
@@ -511,6 +518,22 @@ std::shared_ptr<const MadenciProcessor::Prep> MadenciProcessor::renderHarmony (L
     auto p = std::make_shared<Prep>();
     p->id = e.id; p->key = k; p->t0 = k.s; p->srcHash = h;
     harmony::render (src, sr, (int) k.a, k.div, k.rv, k.b, (int) std::llround (kHarmonyTail * sr), p->d[0], p->d[1]);
+    return p;
+}
+
+// Kalın Ses: bölgenin kaynağı (mono) -> perde izi (YIN) -> TD-PSOLA ile perdesi / formantı ayrı kaydırılmış kopya (kaynakla zaman hizalı: gecikme yok), lead = kuru ses. Bkz. harmony::thick
+std::shared_ptr<const MadenciProcessor::Prep> MadenciProcessor::renderThick (Lane& L, const Effect& e, const Key& k, const std::shared_ptr<const Prep>& old)
+{
+    const auto n = k.n;
+    std::vector<float> src ((size_t) n);
+    if (n <= 0 || ! readSrc (L, k.s, n, src.data())) return nullptr;
+    const auto h = hashSrc (src);
+    if (old != nullptr && old->key == k && old->srcHash == h) return old;
+
+    auto p = std::make_shared<Prep>();
+    p->id = e.id; p->key = k; p->t0 = k.s; p->srcHash = h;
+    harmony::thick (src, sr, e, k.div, p->d[0]);
+    p->d[1] = p->d[0];
     return p;
 }
 
@@ -742,7 +765,6 @@ void MadenciProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
                 {
                     L.live.push_back ({ &e, Mod::make (e, (double) a, (double) (b - a), bpm, sr), a, b, dd, sa, sn, rr });
                     L.live.back().gi = cgi; L.live.back().sub = sub; L.live.back().aRv = hasCurve (e, 9);
-                    if (e.type == Thick) { L.live.back().ratio = std::pow (2.f, e.p[0] / 12.f); L.live.back().aPitch = hasCurve (e, 0); }
                     if (e.type == Phone) { L.live.back().pm = juce::jlimit (0, 3, e.mode); L.live.back().aMode = hasCurve (e, 5); }   // karakter: knob değeri / otomasyon
                     if (e.type == Burn) { L.live.back().pm = juce::jlimit (0, 3, e.mode); L.live.back().aMode = hasCurve (e, 5); }
                     if (e.type == Wider || e.type == Burn) L.live.back().aPitch = hasCurve (e, 0);   // Genişlik / Sıcaklık otomasyonu
@@ -912,21 +934,6 @@ void MadenciProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
                 const float* xin = v.sub ? L.grp[(size_t) v.gi].g : in;   // alt efekt: ana efektin ürettiği ses, ana efekt: kuru giriş
                 std::vector<float>* RG = v.sub ? L.sring : L.ring;       // Delay / Tape Stop'un okuduğu geçmiş
                 float s[2] = { xin[0], xin[1] };
-                if (e.type == Thick)   // toplamsal: kuru ses duruyor, kalın kopya eklenir
-                {
-                    auto* PS = v.sub ? L.sps : L.ps; int& tid = v.sub ? L.sthickId : L.thickId;
-                    (v.sub ? stAct : tAct) = true;
-                    auto& TE = v.sub ? L.steq : L.teq;
-                    if (e.id != tid) { tid = e.id; PS[0].reset(); PS[1].reset(); TE.reset(); }
-                    const float ratio = v.aPitch ? std::pow (2.f, autoKnob (e, 0, ((double) tin - v.mod.a) * v.mod.invLen) / 12.f) : v.ratio;   // Pitch otomasyonu
-                    pitchShift2 (PS[0], PS[1], xin[0], xin[1], (1.f - ratio) / thickWin, thickWin, s[0], s[1]);
-                    TE.setup (ratio, sr); TE.process (s[0], s[1]);
-                    s[0] *= e.p[1]; s[1] *= e.p[1];
-                    v.mod.apply (tin, s);
-                    rvFeed (e, v.aRv, v.mod, s, v.mod.wet (tin));
-                    putAdd (v.gi, v.sub, s, v.mod.wet (tin));
-                    continue;
-                }
                 if (e.type == Delay)   // toplamsal: bölgenin sesi nota aralığıyla tekrar tekrar geri gelir, her yankı bir öncekinden kısık
                 {
                     float d2[2] = { 0.f, 0.f };
@@ -1116,6 +1123,7 @@ void writeEffect (juce::XmlElement* x, const Effect& e)
     x->setAttribute ("rnd", (double) e.rnd);
     x->setAttribute ("scl", e.scale);
     x->setAttribute ("sauto", e.scaleAuto);
+    x->setAttribute ("fmt", (double) e.formant);
     if (hasWet (e))
     {
         juce::StringArray wv;
@@ -1181,6 +1189,9 @@ Effect readEffect (const juce::XmlElement& x, int ver)
     const int scl = x.getIntAttribute ("scl", 24);   // eski projeler: 24 = AUTO
     e.scaleAuto = x.getBoolAttribute ("sauto", scl >= 24);
     e.scale = scl >= 24 ? 0 : juce::jlimit (0, 23, scl);
+    e.formant = juce::jlimit (-12.f, 12.f, (float) x.getDoubleAttribute ("fmt", 0.0));
+    if (type == Thick && ! x.hasAttribute ("fmt")) { e.scale = 24; e.scaleAuto = false; }   // eski projeler: Kalın Ses'te scale yoktu = kapalı, ses aynı kalır
+    else if (type == Thick && scl == 24 && ! e.scaleAuto) e.scale = 24;
     e.fanSmooth = juce::jlimit (0.f, 300.f, (float) x.getDoubleAttribute ("fsm", 2.0));
     e.reverb = juce::jlimit (0.f, 1.f, (float) x.getDoubleAttribute ("rv", 0.0));
     e.rvDecay = juce::jlimit (0.f, 1.f, (float) x.getDoubleAttribute ("rvd", 0.5));

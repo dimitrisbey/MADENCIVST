@@ -569,9 +569,9 @@ void MadenciEditor::bindCard (int ci)
     bind (8, [] (Effect& f, float v) { f.fanSmooth = v; });
     bind (9, [] (Effect& f, float v) { f.reverb = juce::jlimit (0.f, 1.f, v * 0.01f); });
     bind (10, [] (Effect& f, float v) { f.dark = v > 0.5f; });
-    bind (11, [] (Effect& f, float v) { f.tail = juce::jlimit (0.f, 1.f, v * 0.01f); });
+    bind (11, [] (Effect& f, float v) { if (f.type == Thick) f.formant = juce::jlimit (-12.f, 12.f, v); else f.tail = juce::jlimit (0.f, 1.f, v * 0.01f); });
     bind (12, [] (Effect& f, float v) { f.rnd = juce::jlimit (0.f, 1.f, v * 0.01f); });
-    bind (13, [] (Effect& f, float v) { f.scale = juce::jlimit (0, 23, juce::roundToInt (v)); f.scaleAuto = false; });
+    bind (13, [] (Effect& f, float v) { f.scale = juce::jlimit (0, 24, juce::roundToInt (v)); f.scaleAuto = false; });
     bind (14, [] (Effect& f, float v) { f.rvDecay = juce::jlimit (0.f, 1.f, v * 0.01f); });
     bind (15, [] (Effect& f, float v) { f.rvPre = juce::jlimit (0.f, 250.f, v); });
     bind (16, [] (Effect& f, float v) { f.rvSize = juce::jlimit (0.f, 1.f, v * 0.01f); });
@@ -662,12 +662,12 @@ void MadenciEditor::refreshPanel()
             const int i = juce::roundToInt (v);
             return juce::String (t == Phone ? kPhoneModeNames[juce::jlimit (0, 3, i)] : t == Burn ? kBurnModeNames[juce::jlimit (0, 1, i)] : kRevModeNames[juce::jlimit (0, 3, i)]);
         };
-        c.k[11].setVisible (! fanCard && x.type == ReverseReverb);
-        setup (c.k[11], kTail, c.accent);
+        c.k[11].setVisible (! fanCard && (x.type == ReverseReverb || x.type == Thick));   // Kuyruk / Formant
+        setup (c.k[11], x.type == Thick ? kFormant : kTail, c.accent);
         c.k[12].setVisible (harmCard);
         setup (c.k[12], kRandom, c.accent);
-        c.k[13].setVisible (harmCard);
-        setup (c.k[13], kScale, c.accent);
+        c.k[13].setVisible (harmCard || (! fanCard && x.type == Thick));
+        setup (c.k[13], x.type == Thick ? kScaleT : kScale, c.accent);
         c.k[6].setVisible (! fanCard);
         setup (c.k[6], kDryWet, c.accent);
         c.k[7].setVisible (! fanCard && x.type == Delay);
@@ -703,12 +703,12 @@ static bool autoShown (const Effect& x, int ki, double start, double length, dou
     if (now < a || now > b) return false;
     double u = b > a ? (now - a) / (b - a) : 0.0;
     if ((x.type == ReverseReverb && (ki == 0 || ki == 5 || ki == 11)) || (x.type == Stutter && (ki == 0 || ki == 9 || ki >= 14)) || (x.type == TapeStop && ki < 2)
-        || (x.type == Harmony && (ki == 0 || ki == 1 || ki == 12 || ki == 13)))
+        || (x.type == Harmony && (ki == 0 || ki == 1 || ki == 12 || ki == 13)) || (x.type == Thick && ki == 13))
         u = x.type == TapeStop && ki == 1 ? 1.0 : 0.0;
     if (ki == 4) out = juce::jlimit (-1.f, 1.f, curveAt (x.pan, u) + x.panPos) * 100.0;
     else if (ki == 6) out = wetGain (x.wc, x.wet, u) * 100.0;
     else if (ki < 3 && ki == fxInfo (x.type).n - 1) out = x.p[ki] * lvlGain (x.lvl, u);
-    else out = autoKnob (x, ki, u) * (ki == 9 || ki == 11 || ki == 12 || ki == 14 || ki == 16 ? 100.0 : 1.0);
+    else out = autoKnob (x, ki, u) * (ki == 9 || (ki == 11 && x.type != Thick) || ki == 12 || ki == 14 || ki == 16 ? 100.0 : 1.0);
     return true;
 }
 
@@ -734,7 +734,7 @@ void MadenciEditor::syncValues()
         set (8, x.fanSmooth);
         set (9, x.reverb * 100.f);
         set (10, x.dark ? 1.0 : 0.0);
-        set (11, x.tail * 100.f);
+        set (11, x.type == Thick ? x.formant : x.tail * 100.f);
         set (12, x.rnd * 100.f);
         set (13, x.scale);
         set (14, x.rvDecay * 100.f);

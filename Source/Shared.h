@@ -21,7 +21,8 @@ inline const FxInfo& fxInfo (int t)
     static const FxInfo info[NumFx] = {
         { "Reverse Reverb", 0xffbf5af2, { { "Oda", 0.1f, 1.0f, 0.7f, 0.01f },        { "Seviye", 0.0f, 1.5f, 0.8f, 0.01f } }, 2, 0.6, 30.0 },   // maxLen 30 sn: bölge istenildiği kadar genişletilebilir (kaynak bölgenin tamamı swell olur)
         { "Stutter",        0xffff9f0a, { { "Tekrar", 1.f, 16.f, 4.f, 1.f, " ×" },   { "Seviye", 0.0f, 1.5f, 1.0f, 0.01f } }, 2, 0.35, 3.0 },
-        { "Kalın Ses",      0xff30d158, { { "Pitch (st)", -12.f, 0.f, -5.f, 0.1f, " st" }, { "Seviye", 0.0f, 1.5f, 0.7f, 0.01f } }, 2, 1.0, 600.0 },
+        // Kalın Ses: Pitch -24..+24 st; Formant (st) ve Scale kendi knob'larında. Bölgenin kaynağından önceden render edilir (PSOLA, zaman hizalı: gecikme yok), en çok kThickMax sn
+        { "Kalın Ses",      0xff30d158, { { "Pitch (st)", -24.f, 24.f, -5.f, 0.1f, " st" }, { "Seviye", 0.0f, 1.5f, 0.7f, 0.01f } }, 2, 1.0, 60.0 },
         // Tape Stop: "Bitiş" = tape'in geri açılma süresi (ms); efektin uzunluğu timeline'dan ayarlanır; Seviye p[2]'de
         { "Tape Stop",      0xffff375f, { { "Başlangıç", 0.f, 2000.f, 0.f, 1.f, " ms" }, { "Bitiş", 20.f, 1500.f, 250.f, 10.f, " ms" }, { "Seviye", 0.0f, 1.5f, 1.0f, 0.01f } }, 3, 0.9, 3.0 },
         // Fan: kendi kontrolü sadece Seviye; FAN (hız + derinlik) her efektte ortak
@@ -75,7 +76,8 @@ struct Effect
     int mode = 0;                       // Burn: 0 burn, 1 beast. Reverse Reverb: 0 chamber, 1 hall, 2 room, 3 plate. Telefon: 0 phone, 1 radio, 2 walkie-talkie, 3 amplifier. Harmony: kullanılmaz
     float tail = 0.5f;                  // Reverse Reverb: kuyruk (0..1), bkz. revTailSec
     float rnd = 0.3f;                   // Harmony: Humanize (zamanlama + perde dalgası)
-    int scale = 0;                      // Harmony: 0..11 majör (C..B), 12..23 minör
+    int scale = 0;                      // Harmony / Kalın Ses: 0..11 majör (C..B), 12..23 minör. Kalın Ses: 24 = kapalı (düz yarım ses)
+    float formant = 0.f;                // Kalın Ses: Formant (yarım ses, -12..12). 0 = vokal trakt aynı kalır (perdeyle birlikte hareket etmez)
     bool scaleAuto = true;              // true: key kaynak sesten bulunur ve knob oraya çekilir (worker, detectKeys). Knob'a dokununca false
     float fanSmooth = 2.f;              // FAN geçiş süresi (ms): açık <-> kapalı yumuşatma
     float reverb = 0.f;                 // Stutter: tekrarlara reverb (0 = yok, 1 = tam)
@@ -128,20 +130,24 @@ inline const ParamDef kDark { "Karanlık", 0.f, 1.f, 0.f, 1.f };
 inline const ParamDef kTail { "Kuyruk", 0.f, 100.f, 50.f, 1.f, "%" };
 inline const ParamDef kRandom { "Humanize", 0.f, 100.f, 30.f, 1.f, "%" };
 inline const ParamDef kScale { "Scale", 0.f, 23.f, 0.f, 1.f };
+inline const ParamDef kScaleT { "Scale", 0.f, 24.f, 0.f, 1.f };   // Kalın Ses: 24 = OFF
+inline const ParamDef kFormant { "Formant", -12.f, 12.f, 0.f, 0.1f, " st" };
 inline const char* const kRevModeNames[4] = { "CHAMBER", "HALL", "ROOM", "PLATE" };
 inline const char* const kPhoneModeNames[4] = { "PHONE", "RADIO", "WALKIE", "AMP" };
 inline const char* const kBurnModeNames[2] = { "BURN", "BEAST" };
 inline juce::String scaleName (int v)
 {
     static const char* const n[12] = { "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B" };
+    if (v >= 24) return "OFF";
     v = juce::jlimit (0, 23, v);
     return juce::String (n[v % 12]) + (v >= 12 ? " min" : " maj");
 }
 
 // Reverse Reverb kuyruğu (sn): knob 0..1 -> 0.1 .. 6 sn (üstel), 0.5 ~ 0.77 sn
 inline double revTailSec (float tn) { return 0.1 * std::pow (60.0, (double) juce::jlimit (0.f, 1.f, tn)); }
+constexpr double kThickMax = 60.0;      // Kalın Ses: önceden render edilen en uzun kaynak (sn)
 constexpr double kHarmonyTail = 0.15;   // Harmony: gecikmeli seslerin bölge sonundan sonraki kuyruğu (sn)
-inline bool isPrepType (int t) { return t == ReverseReverb || t == Stutter || t == Harmony; }   // kaynaktan önceden render edilen efektler
+inline bool isPrepType (int t) { return t == ReverseReverb || t == Stutter || t == Harmony || t == Thick; }   // kaynaktan önceden render edilen efektler
 
 // FAN kazancı: cycles = döngü sayısı (1 döngü = bir nota süresi). Yarım döngü açık, yarısı kapalı; geçişler 'edge' (döngü oranı, en çok 0.5) kadar sürer:
 // ph 0..edge yükselir, 0.5..0.5+edge alçalır. Açık alan hep 0.5 döngü. Mod::apply ile aynı şekil.
@@ -175,7 +181,7 @@ inline float wetGain (const float* c, float base, double x)
 inline float lvlGain (const float* c, double x) { const float v = curveAt (c, x); return v < 0.f ? 1.f + v : 1.f + 0.5f * v; }
 
 // Kontrol (knob) indeksine göre otomasyon eğrisi. İndeks = FxCard::k: 0..2 efektin kendi kontrolleri (sonuncusu Seviye), 3 FAN derinliği, 4 Pan, 5 Reverb modu,
-// 6 Dry/Wet, 7 Ping Pong, 8 FAN yumuşatma, 9 Reverb, 10 Karanlık, 11 Kuyruk, 12 Humanize, 13 Scale, 14 Decay, 15 Pre-Delay, 16 Size. Pan / Seviye / Dry-Wet eski alanlarında durur (eski projeler bozulmasın), gerisi ac'de.
+// 6 Dry/Wet, 7 Ping Pong, 8 FAN yumuşatma, 9 Reverb, 10 Karanlık, 11 Kuyruk (Kalın Ses: Formant), 12 Humanize, 13 Scale, 14 Decay, 15 Pre-Delay, 16 Size. Pan / Seviye / Dry-Wet eski alanlarında durur (eski projeler bozulmasın), gerisi ac'de.
 inline const float* curveOf (const Effect& e, int ki)
 {
     if (ki == 4) return e.pan;
@@ -204,9 +210,9 @@ inline KnobRange knobRange (const Effect& e, int ki)
         case 8:  return { e.fanSmooth, 0.f, 300.f };
         case 9:  return { e.reverb, 0.f, 1.f };
         case 10: return { e.dark ? 1.f : 0.f, 0.f, 1.f };
-        case 11: return { e.tail, 0.f, 1.f };
+        case 11: return e.type == Thick ? KnobRange { e.formant, -12.f, 12.f } : KnobRange { e.tail, 0.f, 1.f };   // Kuyruk (Reverse Reverb) / Formant (Kalın Ses)
         case 12: return { e.rnd, 0.f, 1.f };
-        case 13: return { (float) e.scale, 0.f, 23.f };
+        case 13: return { (float) e.scale, 0.f, e.type == Thick ? 24.f : 23.f };
         case 14: return { e.rvDecay, 0.f, 1.f };
         case 15: return { e.rvPre, 0.f, 250.f };
         case 16: return { e.rvSize, 0.f, 1.f };
@@ -264,6 +270,7 @@ inline double srcSeconds (const Effect& e, double bpm)
     if (e.type == ReverseReverb) return juce::jmin (e.length, 30.0);
     if (e.type == Stutter) return juce::jmin (e.length, stutterSlice (e.div, bpm));
     if (e.type == Harmony) return juce::jmin (e.length, 12.0);
+    if (e.type == Thick) return juce::jmin (e.length, kThickMax);
     return 0.0;
 }
 // Efektin başlangıcından ÖNCE çalan süre (swell / stutter tekrarları)
@@ -280,6 +287,7 @@ inline void modWindow (const Effect& e, double start, double length, double bpm,
     a = start; b = start + length;
     if (e.type == ReverseReverb) { a = start - leadSeconds (e, bpm); b = start + juce::jmin (length, 30.0); }
     else if (e.type == Harmony) { a = start; b = start + juce::jmin (length, 12.0) + kHarmonyTail; }
+    else if (e.type == Thick) b = start + juce::jmin (length, kThickMax);
     else if (e.type == Stutter) { a = start - leadSeconds (e, bpm); b = start + (autoKnob (e, 9, 0.0) > 0.f ? 1.5 : 0.0); }
     else if (e.type == TapeStop) a = juce::jmin (b - 0.02, start + (double) autoKnob (e, 0, 0.0) * 0.001);
     else if (e.type == Delay) { const double d = stutterSlice (e.div, bpm); a = start + d; b = start + length + d * delayReps (e, bpm); }

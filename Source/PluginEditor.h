@@ -212,7 +212,7 @@ public:
         auto kr = in.removeFromTop (112);
         std::vector<int> right, left;
         for (int i : { levelIdx, 4, 9, 6 }) if (i >= 0 && k[i].isVisible()) right.push_back (i);
-        for (int i : { 0, 1, 2, 12, 5, 13, 11, 7, 10, 3, 8 }) if (i != levelIdx && k[i].isVisible()) left.push_back (i);
+        for (int i : { 0, 1, 2, 12, 5, 11, 13, 7, 10, 3, 8 }) if (i != levelIdx && k[i].isVisible()) left.push_back (i);
         auto rr = kr.removeFromRight (right.empty() ? 0 : (int) right.size() * 94 - 10);
         sep = left.empty() || right.empty() ? juce::Rectangle<int>() : juce::Rectangle<int> (rr.getX() - 9, kr.getY() + 12, 1, kr.getHeight() - 24);
         for (int i : right) { k[i].setBounds (rr.removeFromLeft (84)); rr.removeFromLeft (10); }

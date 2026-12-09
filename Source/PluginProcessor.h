@@ -377,7 +377,8 @@ private:
         float rv = 0.f;             // stutter: reverb miktarı. reverse reverb: kuyruk (0..1). harmony: width (0..1)
         float b = 0.f;              // harmony: humanize (0..1)
         float rd = 0.f, rp = 0.f, rs = 0.f;   // stutter: reverb DECAY / PRE-DELAY / SIZE
-        bool operator== (const Key& o) const { return type == o.type && s == o.s && n == o.n && a == o.a && div == o.div && bpm == o.bpm && rv == o.rv && b == o.b && rd == o.rd && rp == o.rp && rs == o.rs; }
+        juce::uint64 ch = 0;        // kalın ses: pitch / formant otomasyon eğrilerinin özeti (render eğriyi izler). a: pitch, b: formant, div: scale
+        bool operator== (const Key& o) const { return type == o.type && s == o.s && n == o.n && a == o.a && div == o.div && bpm == o.bpm && rv == o.rv && b == o.b && rd == o.rd && rp == o.rp && rs == o.rs && ch == o.ch; }
     };
     struct Prep { int id = -1; Key key; juce::int64 t0 = 0; juce::uint64 srcHash = 0; std::vector<float> d[2]; };
     using PrepSet = std::vector<std::shared_ptr<const Prep>>;
@@ -488,6 +489,7 @@ private:
     std::shared_ptr<const Prep> renderSwell (Lane&, const Effect&, const Key&, const std::shared_ptr<const Prep>& old);
     std::shared_ptr<const Prep> renderStutter (Lane&, const Effect&, const Key&, const std::shared_ptr<const Prep>& old);
     std::shared_ptr<const Prep> renderHarmony (Lane&, const Effect&, const Key&, const std::shared_ptr<const Prep>& old);
+    std::shared_ptr<const Prep> renderThick (Lane&, const Effect&, const Key&, const std::shared_ptr<const Prep>& old);
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (MadenciProcessor)
 };
