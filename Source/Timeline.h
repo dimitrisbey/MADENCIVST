@@ -363,8 +363,7 @@ public:
     // Büyük otomasyon paneli açıkken: çalan çizgi otomasyon penceresinin sonuna gelince başa döner. win boşsa kapalı.
     void setAutoLoop (std::function<bool (double&, double&)> win) { autoWin = std::move (win); }
 
-    // Oynat: kaynağı henüz duyulmamış reverse reverb / stutter varsa önce (vokal susturulmuş) taranır, hazırlıklar üretilir, sonra çalma başlar.
-    // Böylece efekt eklendiği gibi ilk dinlemede doğru çalar.
+    // Tarama sadece "Tara" butonuyla başlar; Play / Dinle / editör açılışı kendiliğinden taramaz.
     void togglePlay()
     {
         if (! HostSeek::get().isOpen()) { noSeek(); return; }
@@ -372,11 +371,6 @@ public:
         cancelJob(); aud = false;
         if (ownTrack->isPlaying()) { HostSeek::get().stop(); return; }
         if (loopOn && hasRange && (shownTime() < selRange.a || shownTime() >= selRange.b)) rawSeek (selRange.a);   // loop alanının dışından başlarsa alanın başına git
-        if (Settings::get().autoPrime)
-        {
-            auto q = missingRanges (nullptr, true);
-            if (! q.empty()) { afterJob = [this] { startPlay(); }; runJob (std::move (q)); if (jobOn) return; afterJob = nullptr; }
-        }
         startPlay();
     }
 
@@ -397,15 +391,6 @@ public:
         if (! auditionRange (r)) return;
         if (! HostSeek::get().isOpen()) { noSeek(); return; }
         cancelJob();
-        std::shared_ptr<TrackState> t; Effect sel;
-        if (Settings::get().autoPrime && getSelected (t, sel) && srcSeconds (sel, effBpm (t->hostBpm)) > 0.0
-            && ! t->capturedSec (sel.start, sel.start + srcSeconds (sel, effBpm (t->hostBpm))))
-        {
-            afterJob = [this] { startAudition(); };
-            runJob (missingRanges (&sel));
-            if (jobOn) return;
-            afterJob = nullptr;
-        }
         startAudition();
     }
 
@@ -420,18 +405,12 @@ public:
     }
     void cancelJob()
     {
-        afterJob = nullptr; waitFn = nullptr;
         if (! jobOn) return;
         jobOn = false;
         gSilentUntil = 0;
         HostSeek::get().stop();
     }
 
-    void primeSelected()   // seçili efektin kaynağını (zaten duyulmuş olsa bile) yeniden tara
-    {
-        std::shared_ptr<TrackState> t; Effect e;
-        if (getSelected (t, e)) runJob (missingRanges (&e));
-    }
     void scanView()        // hızlı tara: bilinen tüm waveform aralığı + görünen aralık. Duyulan yer baştan yazılır (silinen / kesilen sesin eski waveform'u gider)
     {
         auto q = knownRanges();
@@ -1222,28 +1201,24 @@ private:
     bool marquee = false, mqPending = false, collapseOnUp = false;
     juce::Point<int> mqA, mqB;
     std::vector<int> mqBase;
-    std::function<void()> afterJob, waitFn;   // tarama bitince (hazırlıklar üretilince) yapılacak iş
-    juce::uint32 waitMin = 0, waitDeadline = 0;
-    int dragId = -1, dragMode = 0, panX0 = 0, panY0 = 0, tick = 0;   // dragMode: 1 gövde, 2 sol, 3 sağ, 4 track sırası, 5 fade-in, 6 fade-out
+    int dragId = -1, dragMode = 0, panX0 = 0, panY0 = 0;   // dragMode: 1 gövde, 2 sol, 3 sağ, 4 track sırası, 5 fade-in, 6 fade-out
     bool panning = false, scrubbing = false, emptyClick = false, pendingValid = false, jobOn = false, aud = false, clkValid = false, rulerMoved = false, phDrag = false;
     double phT = 0.0, panPps0 = 0, rulerAnchor = 0, pendingT = 0.0, pendingSnap = 0.0, dragT0 = 0, origStart = 0, origLen = 0, panView0 = 0;
     double clock = 0.0, clkOff = 0.0, clkWall = 0.0, clkPt = 0.0;
     std::function<bool (double&, double&)> autoWin;   // büyük otomasyon paneli: döngü penceresi (saniye)
     juce::uint32 autoCool = 0;
-    juce::uint32 lastEditMs = 0, audStart = 0, cool = 0, pendingMs = 0, playDeadline = 0, lastSpaceMs = 0;
+    juce::uint32 audStart = 0, cool = 0, pendingMs = 0, playDeadline = 0, lastSpaceMs = 0;
     bool playArmed = false, spaceDown = false;   // playArmed: Play, host Locate'i uygulayana kadar bekliyor
     double lastHostT = 0.0;
     Job job;
     Range selRange;                                  // cetvelden seçilen alan (loop açıkken döngü aralığı)
-    bool hasRange = false, rangeDrag = false, fadeCurving = false, openScanDone = false;
+    bool hasRange = false, rangeDrag = false, fadeCurving = false;
     double rangeA0 = 0.0;
     int dragY0 = 0;
     float origFadeC = 0.f;
-    struct Tried { juce::int64 stamp = 0; int n = 0; };
-    std::map<int, Tried> tried;   // otomatik taramada aynı efekt durumu en çok 2 kez (oynatırken 3 kez) denenir
 
     void noSeek() { if (onNoSeekOutput) onNoSeekOutput(); }
-    void touch() { lastEditMs = juce::Time::getMillisecondCounter(); repaint(); }
+    void touch() { repaint(); }
 
     void rawSeek (double t)
     {
@@ -1303,29 +1278,6 @@ private:
 
     //==============================================================
     // Kaynak taraması
-
-    std::vector<Range> missingRanges (const Effect* only, bool forPlay = false)
-    {
-        std::vector<Range> v;
-        for (auto& t : Registry::get().list())
-            for (auto& e : *t->getFlat())   // alt efektler de dahil
-            {
-                const double n = srcSeconds (e, effBpm (t->hostBpm));
-                if (n <= 0.0) continue;
-                const juce::int64 stamp = ((juce::int64) std::llround (e.start * 1000.0) * 100003 + (juce::int64) std::llround (n * 1000.0)) ^ (juce::int64) (reinterpret_cast<std::uintptr_t> (t.get()) >> 4);
-                if (only != nullptr) { if (e.id != only->id) continue; }
-                else
-                {
-                    auto& tr = tried[e.id];
-                    if (t->capturedSec (e.start, e.start + n)) { tr.n = 0; continue; }
-                    if (tr.stamp != stamp) { tr.stamp = stamp; tr.n = 0; }
-                    if (e.muted || tr.n >= (forPlay ? 3 : 2)) continue;   // başarısız taramalar sonsuza dek tekrarlanmaz
-                    ++tr.n;
-                }
-                v.push_back ({ juce::jmax (0.0, e.start - 0.25), e.start + n + 0.1 });   // host'un yerleşmesi için payla
-            }
-        return mergeRanges (std::move (v));
-    }
 
     static std::vector<Range> mergeRanges (std::vector<Range> v)
     {
@@ -1388,46 +1340,13 @@ private:
         if (! done && ! userStop && now <= job.deadline) return;
 
         HostSeek::get().stop();
-        if (userStop) { jobOn = false; gSilentUntil = 0; afterJob = nullptr; return; }   // kullanıcı durdurdu: konumuna dokunma
+        if (userStop) { jobOn = false; gSilentUntil = 0; return; }   // kullanıcı durdurdu: konumuna dokunma
         if (++job.i < job.q.size()) { beginRange(); return; }
         jobOn = false;
         gSilentUntil = 0;
         rawSeek (job.back);
         for (auto& t : Registry::get().list()) { ++t->rescanTick; if (auto* w = t->wake.load()) w->notify(); }   // taze kaynaktan hazırlıklar hemen üretilsin
         if (auto* w = ownTrack->wake.load()) w->notify();
-        if (afterJob)   // oynat / dinle isteği bekliyordu: hazırlıklar üretilince başlar (en çok 1.5 sn bekler)
-        {
-            waitFn = std::move (afterJob); afterJob = nullptr;
-            waitMin = juce::Time::getMillisecondCounter() + 120; waitDeadline = waitMin + 1400;
-        }
-    }
-
-    void autoPrime (juce::uint32 now)
-    {
-        if (! Settings::get().autoPrime || ownTrack->isPlaying() || isMouseButtonDownAnywhere()
-            || now - lastEditMs < 250 || waitFn || ! HostSeek::get().isOpen()) return;
-        if (! openScanDone)   // editör açılınca bir kez: waveform'u bilinen ama sesi önbellekte olmayan yerleri tara (sonra veri akılda kalır, diske yazılır)
-        {
-            openScanDone = true;
-            auto q = unheardRanges();
-            if (! q.empty()) { runJob (mergeRanges (std::move (q))); if (jobOn) return; }
-        }
-        runJob (missingRanges (nullptr));
-    }
-
-    // Waveform'u bilinen (daha önce duyulmuş) ama kaynak sesi önbellekte tam olmayan saniyeler
-    std::vector<Range> unheardRanges()
-    {
-        std::vector<Range> v;
-        for (auto& t : visibleTracks())
-            for (int sec = 0; sec < TrackState::kBuckets / TrackState::kPerSec; ++sec)
-            {
-                bool known = false;
-                for (int b = sec * TrackState::kPerSec; b < (sec + 1) * TrackState::kPerSec && ! known; ++b)
-                    known = t->peaks[(size_t) b].load (std::memory_order_relaxed) >= 0.f;
-                if (known && ! t->capturedSec ((double) sec, (double) sec + 1.0)) v.push_back ({ juce::jmax (0.0, sec - 0.25), sec + 1.25 });
-            }
-        return v;
     }
 
     // Seçili efektin dinleme / döngü aralığı
@@ -1482,12 +1401,7 @@ private:
         const auto now = juce::Time::getMillisecondCounter();
         updateClock();
         if (jobOn) stepJob (now);
-        else
-        {
-            stepLoop (now);
-            if (waitFn && now >= waitMin && (sourcesReady() || now > waitDeadline)) { auto f = std::move (waitFn); waitFn = nullptr; f(); }
-            if (++tick % 6 == 0) autoPrime (now);   // 60 Hz timer: eski 30 Hz'deki "3 kare" ile aynı sıklık
-        }
+        else stepLoop (now);
         // Host Locate'i uyguladı (hedefe vardı) ya da bizden bağımsız başka yere gitti (DAW'da elle taşındı): artık host konumu gösterilir.
         // Bu yön SADECE gösterimi günceller, MIDI göndermez: DAW -> plugin -> DAW döngüsü oluşamaz.
         if (pendingValid && ! scrubbing && ! phDrag)
@@ -1628,21 +1542,6 @@ private:
         rawSeek (r.a);
         startPlay();
         aud = true; audStart = juce::Time::getMillisecondCounter(); cool = audStart + 600;
-    }
-
-    // Kaynağı duyulmuş her reverse reverb / stutter için hazırlık (render) tamam mı
-    bool sourcesReady()
-    {
-        for (auto& t : Registry::get().list())
-        {
-            const double bpm = effBpm (t->hostBpm);
-            for (auto& e : *t->getFlat())
-            {
-                const double n = srcSeconds (e, bpm);
-                if (n > 0.0 && ! e.muted && t->capturedSec (e.start, e.start + n) && ! t->isReady (e.id)) return false;
-            }
-        }
-        return true;
     }
 
     // üst üste binen efektler ayrı satırlara dizilir

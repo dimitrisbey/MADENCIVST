@@ -320,14 +320,13 @@ inline juce::File cacheDir()
 // Tüm instance'lar için ortak ayarlar
 struct Settings
 {
-    std::atomic<bool> autoPrime { true };   // efekt değişince kaynağı MMC ile kendiliğinden tara
     std::atomic<double> syncMs { 0.0 };     // imleç gecikmesi: ses cihazı + host tamponu kadar geriden gösterilir
     std::atomic<int> colourMode { 0 };      // DAW track renkleri: 0 kapalı, 1 tam, 2 kısmi (sadece sol başlık)
     static Settings& get() { static Settings s; return s; }
     void save() const
     {
         cacheDir().createDirectory();
-        cacheDir().getChildFile ("settings.txt").replaceWithText ("auto2=" + juce::String (autoPrime ? 1 : 0) + "\nsync=" + juce::String (syncMs.load())
+        cacheDir().getChildFile ("settings.txt").replaceWithText ("sync=" + juce::String (syncMs.load())
                                                                   + "\ncolor=" + juce::String (colourMode.load())
                                                                   + "\n");
     }
@@ -338,7 +337,6 @@ private:
         {
             const auto k = l.upToFirstOccurrenceOf ("=", false, false), v = l.fromFirstOccurrenceOf ("=", false, false);
             
-            if (k == "auto2") autoPrime = v.getIntValue() != 0;   // eski "auto" anahtarı hiç okunmuyordu; yeni anahtar + varsayılan açık
             if (k == "sync") syncMs = juce::jlimit (0.0, 1000.0, v.getDoubleValue());
             if (k == "color") colourMode = juce::jlimit (0, 2, v.getIntValue());
         }
@@ -656,7 +654,7 @@ private:
 
 // Host'u MIDI Machine Control (MMC) ile yönetmek için: VST3 host'a konum / transport komutu veremez, MMC verir.
 // loopMIDI portu -> Studio One: Seçenekler > Harici Cihazlar > Ekle > PreSonus > MMC, "Receive From" = bu port.
-// Kullanılan komutlar: Locate (atla), Play, Stop. Hepsi plugin içinden: ruler'a tık, boşluk tuşu, otomatik kaynak taraması, döngü.
+// Kullanılan komutlar: Locate (atla), Play, Stop. Hepsi plugin içinden: ruler'a tık, boşluk tuşu, kaynak taraması, döngü.
 class HostSeek
 {
 public:
