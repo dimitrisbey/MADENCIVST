@@ -670,7 +670,7 @@ void MadenciEditor::refreshPanel()
         setup (c.k[13], x.type == Thick ? kScaleT : kScale, c.accent);
         c.k[6].setVisible (! fanCard);
         setup (c.k[6], kDryWet, c.accent);
-        c.k[7].setVisible (! fanCard && x.type == Delay);
+        c.k[7].setVisible (! fanCard && (x.type == Delay || x.type == Stutter));
         setup (c.k[7], kPingPong, c.accent);
         c.k[8].setVisible (showFan);
         setup (c.k[8], kFanSmooth, fanCol);
@@ -702,7 +702,7 @@ static bool autoShown (const Effect& x, int ki, double start, double length, dou
     else modWindow (x, start, length, bpm, a, b);
     if (now < a || now > b) return false;
     double u = b > a ? (now - a) / (b - a) : 0.0;
-    if ((x.type == ReverseReverb && (ki == 0 || ki == 5 || ki == 11)) || (x.type == Stutter && (ki == 0 || ki == 9 || ki >= 14)) || (x.type == TapeStop && ki < 2)
+    if ((x.type == ReverseReverb && (ki == 0 || ki == 5 || ki == 11)) || (x.type == Stutter && (ki == 0 || ki == 7 || ki == 9 || ki >= 14)) || (x.type == TapeStop && ki < 2)
         || (x.type == Harmony && (ki == 0 || ki == 1 || ki == 12 || ki == 13)) || (x.type == Thick && ki == 13))
         u = x.type == TapeStop && ki == 1 ? 1.0 : 0.0;
     if (ki == 4) out = juce::jlimit (-1.f, 1.f, curveAt (x.pan, u) + x.panPos) * 100.0;

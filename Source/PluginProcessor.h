@@ -377,8 +377,9 @@ private:
         float rv = 0.f;             // stutter: reverb miktarı. reverse reverb: kuyruk (0..1). harmony: width (0..1)
         float b = 0.f;              // harmony: humanize (0..1)
         float rd = 0.f, rp = 0.f, rs = 0.f;   // stutter: reverb DECAY / PRE-DELAY / SIZE
+        bool pp = false;            // stutter: ping pong (tekrarlar sırayla sol / sağ)
         juce::uint64 ch = 0;        // kalın ses: pitch / formant otomasyon eğrilerinin özeti (render eğriyi izler). a: pitch, b: formant, div: scale
-        bool operator== (const Key& o) const { return type == o.type && s == o.s && n == o.n && a == o.a && div == o.div && bpm == o.bpm && rv == o.rv && b == o.b && rd == o.rd && rp == o.rp && rs == o.rs && ch == o.ch; }
+        bool operator== (const Key& o) const { return type == o.type && s == o.s && n == o.n && a == o.a && div == o.div && bpm == o.bpm && rv == o.rv && b == o.b && rd == o.rd && rp == o.rp && rs == o.rs && pp == o.pp && ch == o.ch; }
     };
     struct Prep { int id = -1; Key key; juce::int64 t0 = 0; juce::uint64 srcHash = 0; std::vector<float> d[2]; };
     using PrepSet = std::vector<std::shared_ptr<const Prep>>;
@@ -460,6 +461,7 @@ private:
     bool hasExpected = false, hostNamed = false;
     std::atomic<bool> ringsReady { false };   // ring / DSP buffer'lar ayrıldı (master'da ayrılmaz)
     void allocDsp();
+    std::atomic<int> mainChN { 2 };   // ana bus kanal sayısı (audio thread yazar): mono'da Stutter ping pong kapalı render edilir
     std::atomic<bool> isMaster { false };   // master bus'a atıldı: yok sayılır
     int clickLeft = 0, clickLen = 1;
     std::uint32_t napSeed = 2463534242u;

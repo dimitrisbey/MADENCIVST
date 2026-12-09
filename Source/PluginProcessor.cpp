@@ -145,6 +145,7 @@ void MadenciProcessor::prepareToPlay (double sampleRate, int)
     {
         const juce::ScopedLock l (workLock);
         sr = sampleRate;
+        mainChN.store (juce::jmax (1, getChannelCountOfBus (false, 0)), std::memory_order_relaxed);
         srI = juce::jmax<juce::int64> (1, std::llround (sr));
         for (auto& L : lanes) L->state->setAudioRate (sr);
     }
@@ -222,7 +223,7 @@ MadenciProcessor::Key MadenciProcessor::keyOf (const Effect& e, double bpm) cons
         k.ch = 1469598103934665603ull;   // FNV-1a: eğriler değişince yeniden render
         for (int ki : { 0, 11 }) for (float v : e.ac[ki]) { std::uint32_t u; std::memcpy (&u, &v, 4); k.ch = (k.ch ^ u) * 1099511628211ull; }
     }
-    else { k.a = (float) stutterReps (e, bpm); k.div = e.div; k.bpm = bpm; k.rv = autoKnob (e, 9, 0.0); k.rd = autoKnob (e, 14, 0.0); k.rp = autoKnob (e, 15, 0.0); k.rs = autoKnob (e, 16, 0.0); }
+    else { k.a = (float) stutterReps (e, bpm); k.div = e.div; k.bpm = bpm; k.rv = autoKnob (e, 9, 0.0); k.rd = autoKnob (e, 14, 0.0); k.rp = autoKnob (e, 15, 0.0); k.rs = autoKnob (e, 16, 0.0); k.pp = e.type == Stutter && autoKnob (e, 7, 0.0) > 0.5f && mainChN.load (std::memory_order_relaxed) > 1; }   // mono kanalda ping pong anlamsız
     return k;
 }
 
@@ -549,20 +550,22 @@ std::shared_ptr<const MadenciProcessor::Prep> MadenciProcessor::renderStutter (L
 
     auto p = std::make_shared<Prep>();
     p->id = e.id; p->key = k; p->t0 = k.s - slice * reps; p->srcHash = h;
-    std::vector<float> m ((size_t) (slice * reps), 0.f);
+    std::vector<float> m ((size_t) (slice * reps), 0.f), mr;   // mr: sağ kanal (sadece ping pong)
+    if (k.pp) mr.assign (m.size(), 0.f);
     const float fin = (float) juce::jmax (1.0, 0.001 * sr), fout = (float) juce::jmax (1.0, 0.004 * sr);   // vurgu korunur, kesim tıkırtısı olmaz
     for (int r = 0; r < reps; ++r)
         for (juce::int64 j = 0; j < n; ++j)
-            m[(size_t) (r * slice + j)] = src[(size_t) j] * juce::jmin (1.f, (float) (j + 1) / fin) * juce::jmin (1.f, (float) (n - j) / fout);
+            ((k.pp && (r & 1) != 0) ? mr : m)[(size_t) (r * slice + j)] = src[(size_t) j] * juce::jmin (1.f, (float) (j + 1) / fin) * juce::jmin (1.f, (float) (n - j) / fout);
     if (k.rv > 0.f)   // REVERB: tekrarlar reverbden geçer, kuyruk vokalin üstüne taşar (kuyruk için tampon uzar)
     {
         const int total = (int) (slice * reps) + stutterTail (k);
         m.resize ((size_t) total, 0.f);
-        auto r = m;
+        if (k.pp) mr.resize ((size_t) total, 0.f);
+        auto r = k.pp ? mr : m;   // PING PONG: kuru tekrarlar sırayla sol (çift) / sağ (tek); reverb ikisinin toplamını alır
         RvSpace sp;   // canlı reverb knob'uyla aynı işlem: kuru + ıslak
         sp.prepare (sr);
         sp.set (k.rv, k.rd, k.rp, k.rs);
-        for (size_t i = 0; i < (size_t) total; ++i) { const float d = m[i]; float wl = d, wr = d; sp.process (wl, wr); m[i] = d + wl; r[i] = d + wr; }
+        for (size_t i = 0; i < (size_t) total; ++i) { const float dl = m[i], dr = r[i], d = k.pp ? dl + dr : dl; float wl = d, wr = d; sp.process (wl, wr); m[i] = dl + wl; r[i] = dr + wr; }
         const int fo = (int) juce::jmin<juce::int64> (total, (juce::int64) (0.02 * sr));   // kuyruk sonunda tıkırtı olmasın
         for (int i = 0; i < fo; ++i) { const float g = (float) i / (float) fo; m[(size_t) (total - 1 - i)] *= g; r[(size_t) (total - 1 - i)] *= g; }
         p->d[0] = std::move (m);
@@ -570,7 +573,7 @@ std::shared_ptr<const MadenciProcessor::Prep> MadenciProcessor::renderStutter (L
         return p;
     }
     p->d[0] = m;
-    p->d[1] = std::move (m);
+    p->d[1] = k.pp ? std::move (mr) : std::move (m);
     return p;
 }
 
@@ -578,6 +581,7 @@ void MadenciProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
 {
     juce::ScopedNoDenormals noDenormals;
     const int n = buffer.getNumSamples(), mainCh = getChannelCountOfBus (false, 0);
+    mainChN.store (mainCh, std::memory_order_relaxed);
     if (isMaster.load() || ! ringsReady.load (std::memory_order_acquire))   // master bus (Controller Mode; ring yok, worker uyur): ses aynen geçer, ama bu instance'ın penceresi (çizgi, tarama, Play / Locate beklemesi) transport'u görsün
     {
         hasExpected = false;   // master'dan çıkınca ilk blok seek gibi başlar (resetDsp + runStart)
