@@ -521,7 +521,7 @@ std::shared_ptr<const MadenciProcessor::Prep> MadenciProcessor::renderHarmony (L
     return p;
 }
 
-// Kalın Ses: bölgenin kaynağı (mono) -> perde izi (YIN) -> TD-PSOLA ile perdesi / formantı ayrı kaydırılmış kopya (kaynakla zaman hizalı: gecikme yok), lead = kuru ses. Bkz. harmony::thick
+// Kalın Ses: bölgenin kaynağı (mono) -> perde izi (YIN) -> TD-PSOLA ile perdesi / formantı ayrı kaydırılmış kopya (kaynakla zaman hizalı: gecikme yok), lead = kuru ses (ortada), kopya doubler ile sol / sağ kenara. Bkz. harmony::thick
 std::shared_ptr<const MadenciProcessor::Prep> MadenciProcessor::renderThick (Lane& L, const Effect& e, const Key& k, const std::shared_ptr<const Prep>& old)
 {
     const auto n = k.n;
@@ -532,8 +532,7 @@ std::shared_ptr<const MadenciProcessor::Prep> MadenciProcessor::renderThick (Lan
 
     auto p = std::make_shared<Prep>();
     p->id = e.id; p->key = k; p->t0 = k.s; p->srcHash = h;
-    harmony::thick (src, sr, e, k.div, p->d[0]);
-    p->d[1] = p->d[0];
+    harmony::thick (src, sr, e, k.div, p->d[0], p->d[1]);
     return p;
 }
 
@@ -1191,7 +1190,7 @@ Effect readEffect (const juce::XmlElement& x, int ver)
     e.scale = scl >= 24 ? 0 : juce::jlimit (0, 23, scl);
     e.formant = juce::jlimit (-12.f, 12.f, (float) x.getDoubleAttribute ("fmt", 0.0));
     if (type == Thick && ! x.hasAttribute ("fmt")) { e.scale = 24; e.scaleAuto = false; }   // eski projeler: Kalın Ses'te scale yoktu = kapalı, ses aynı kalır
-    else if (type == Thick && scl == 24 && ! e.scaleAuto) e.scale = 24;
+    else if (type == Thick && (scl == 24 || e.scaleAuto)) { e.scale = 24; e.scaleAuto = false; }   // dokunulmamış (auto) scale = kapalı: eski projeler de Harmony gibi duyulmaz
     e.fanSmooth = juce::jlimit (0.f, 300.f, (float) x.getDoubleAttribute ("fsm", 2.0));
     e.reverb = juce::jlimit (0.f, 1.f, (float) x.getDoubleAttribute ("rv", 0.0));
     e.rvDecay = juce::jlimit (0.f, 1.f, (float) x.getDoubleAttribute ("rvd", 0.5));

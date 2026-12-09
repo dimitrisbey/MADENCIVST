@@ -21,7 +21,7 @@ inline const FxInfo& fxInfo (int t)
     static const FxInfo info[NumFx] = {
         { "Reverse Reverb", 0xffbf5af2, { { "Oda", 0.1f, 1.0f, 0.7f, 0.01f },        { "Seviye", 0.0f, 1.5f, 0.8f, 0.01f } }, 2, 0.6, 30.0 },   // maxLen 30 sn: bölge istenildiği kadar genişletilebilir (kaynak bölgenin tamamı swell olur)
         { "Stutter",        0xffff9f0a, { { "Tekrar", 1.f, 16.f, 4.f, 1.f, " ×" },   { "Seviye", 0.0f, 1.5f, 1.0f, 0.01f } }, 2, 0.35, 3.0 },
-        // Kalın Ses: Pitch -24..+24 st; Formant (st) ve Scale kendi knob'larında. Bölgenin kaynağından önceden render edilir (PSOLA, zaman hizalı: gecikme yok), en çok kThickMax sn
+        // Kalın Ses: Pitch -24..+24 st; Formant (st) ve Scale kendi knob'larında. Bölgenin kaynağından önceden render edilir (PSOLA, tek ortalanmış kopya, 7.5 ms gecikmeli: Vocal Bender tarzı), en çok kThickMax sn
         { "Kalın Ses",      0xff30d158, { { "Pitch (st)", -24.f, 24.f, -5.f, 0.1f, " st" }, { "Seviye", 0.0f, 1.5f, 0.7f, 0.01f } }, 2, 1.0, 60.0 },
         // Tape Stop: "Bitiş" = tape'in geri açılma süresi (ms); efektin uzunluğu timeline'dan ayarlanır; Seviye p[2]'de
         { "Tape Stop",      0xffff375f, { { "Başlangıç", 0.f, 2000.f, 0.f, 1.f, " ms" }, { "Bitiş", 20.f, 1500.f, 250.f, 10.f, " ms" }, { "Seviye", 0.0f, 1.5f, 1.0f, 0.01f } }, 3, 0.9, 3.0 },
@@ -360,6 +360,7 @@ inline Effect makeEffect (int type, double start)
     e.length = fi.defLen;
     e.fan = type == Fan;
     if (type == Delay) e.div = 1;
+    if (type == Thick) { e.scale = 24; e.scaleAuto = false; }   // Kalın Ses: düz yarım ses kaydırma, gama oturtma / otomatik key yok (Harmony gibi duyulmasın)
     return e;
 }
 

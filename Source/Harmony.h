@@ -6,6 +6,8 @@
 // 8-40 ms insan gecikmesi, kendi panı. Armoni, lead'in GERÇEK perdesine göre kurulur (gam derecesi aralığı), vibrato ve akort kayması lead ile aynı gider.
 namespace harmony
 {
+    constexpr double kThickDelayMs = 7.5;   // Kalın Ses kopyasının kuru sesten gecikmesi (5-10 ms)
+
     // f0[i]: Hz (0 = perdesiz). Kare merkezi = off + i * hop (örnek)
     struct Track { std::vector<float> f0; int hop = 1, off = 0; };
 
@@ -319,13 +321,15 @@ namespace harmony
         for (int i = 0; i < N; ++i) y[(size_t) i] /= juce::jmax (ws[(size_t) i], 0.05f);
     }
 
-    // Kalın Ses: kaynağın (mono) perdesi / formantı ayrı kaydırılmış kopyası (TD-PSOLA). Kaynakla zaman hizalı (canlı pitch-shifter gecikmesi yok): lead = kuru ses, çıkışta zaten var.
-    // Perde (knob 0) ve formant (knob 11) otomasyonu bölge boyunca okunur (x = örnek / n). scaleIdx 0..23: kaydırma gam aralığına oturur (lead'in kendi akort sapması / vibratosu korunur,
-    // Harmony'deki gibi), 24 = kapalı: düz yarım ses. Formant 0 = vokal trakt aynı kalır (kalın ama doğal ses). Perdesiz kısım (ünsüz / nefes) kısık, olduğu gibi geçer.
-    inline void thick (const std::vector<float>& srcIn, double sr, const Effect& e, int scaleIdx, std::vector<float>& y)
+    // Kalın Ses (Vocal Bender tarzı): kaynağın TEK, perdesi / formantı sabit kaydırılmış kopyası (TD-PSOLA), ortada, kuru sesten kThickDelayMs (7.5 ms) SONRA gelir.
+    // Lead = kuru ses (çıkışta zaten var, render'a girmez). Kopya mono / merkez: sol-sağ gecikme farkı yok = mono toplamda tarak süzgeci / faz iptali yok.
+    // Detune / perde dalgası / gecikme salınımı YOK: kopya lead'in vibratosunu birebir izler, tek sabit gecikme. Perde farklı olduğu için lead ile sabit tarak süzgeci oluşmaz.
+    // Perde (knob 0) ve formant (knob 11) otomasyonu bölge boyunca okunur (x = örnek / n). scaleIdx 0..23: kaydırma gam aralığına oturur (Harmony gibi), 24 = kapalı (VARSAYILAN): düz yarım ses.
+    // Perdesiz kısım (ünsüz / nefes) kısık geçer. oL / oR: aynı sinyal.
+    inline void thick (const std::vector<float>& srcIn, double sr, const Effect& e, int scaleIdx, std::vector<float>& oL, std::vector<float>& oR)
     {
         const int n = (int) srcIn.size();
-        y.assign ((size_t) n, 0.f);
+        oL.assign ((size_t) n, 0.f); oR = oL;
         std::vector<float> src = srcIn;
         const int fe = juce::jmin (n / 2, (int) (0.003 * sr));
         for (int i = 0; i < fe; ++i) { const float g = (float) i / (float) fe; src[(size_t) i] *= g; src[(size_t) (n - 1 - i)] *= g; }
@@ -343,8 +347,8 @@ namespace harmony
         if (snap) noteTrack (tr, key, minor, dg, dev);
 
         std::vector<float> rf ((size_t) F, 1.f), fsv ((size_t) F, 1.f), vg ((size_t) F), vt ((size_t) F);
-        const float smA = 1.f - std::exp (-1.f / 4.f);   // nota geçişlerinde ~40 ms kayma (perde basamağı olmasın)
-        float ssh = 0.f, last = 0.f; bool init = false;
+        const float smA = 1.f - std::exp (-1.f / 4.f);   // gam modunda nota geçişlerinde ~40 ms kayma
+        float ssh = 0.f, last = 0.f, ssum = 0.f; bool init = false;
         for (int f = 0; f < F; ++f)
         {
             const double x = juce::jlimit (0.0, 1.0, (double) (tr.off + f * tr.hop) / (double) n);
@@ -353,39 +357,58 @@ namespace harmony
             else if (dg[(size_t) f] != kNone)
             {
                 const int g0 = dg[(size_t) f];
-                const float sh = degMidi (degOf (degMidi (g0, key, minor) + semis, key, minor), key, minor) - degMidi (g0, key, minor);   // lead notasından en yakın gam aralığı
+                const float sh = degMidi (degOf (degMidi (g0, key, minor) + semis, key, minor), key, minor) - degMidi (g0, key, minor);
                 if (! init) { ssh = sh; init = true; } else ssh += smA * (sh - ssh);
                 last = ssh;
             }
+            ssum += last;
             rf[(size_t) f] = std::pow (2.f, last / 12.f);
             fsv[(size_t) f] = juce::jlimit (0.5f, 2.f, std::pow (2.f, autoKnob (e, 11, x) / 12.f));
             vg[(size_t) f] = tr.f0[(size_t) f] > 0.f ? 1.f : 0.3f;
         }
-        for (int pass = 0; pass < 2; ++pass)   // kapı geçişleri yumuşak (10 ms'lik sert açma-kapama = kapı sesi)
+        for (int pass = 0; pass < 2; ++pass)   // kapı geçişleri yumuşak
         {
             for (int f = 0; f < F; ++f) vt[(size_t) f] = 0.25f * vg[(size_t) juce::jmax (0, f - 1)] + 0.5f * vg[(size_t) f] + 0.25f * vg[(size_t) juce::jmin (F - 1, f + 1)];
             vg = vt;
         }
 
+        // perde farkına göre EQ: yukarı kopya cılızlaşmasın (gövde +), aşağı kopya boğuklaşmasın (gövde -, sunuş korunur). Kopya lead'in arkasında dursun: tiz yumuşak
+        const float sm = F > 0 ? ssum / (float) F : 0.f;
+        const float up = juce::jlimit (0.f, 1.f, sm / 12.f), dn = juce::jlimit (0.f, 1.f, -sm / 9.f);
+
+        std::vector<float> y;
         psola (src, marks, tr, rf, fsv, sr, 0.f, 0.0, 0.0, 0.0, 0.0, n, y);
 
-        Biquad hp;
-        hp.set (true, 60.0, sr);   // 60 Hz altı gürültü / DC kesilir
-        const int fi = juce::jmin (n / 4, (int) (0.002 * sr)), fo = juce::jmin (n / 4, (int) (0.005 * sr));
+        Biquad hp, body, tame, hi, top;
+        hp.set (true, 70.0, sr);
+        body.setPeak (380.0, 0.7, 2.5 * up - 1.2 * dn, sr);
+        tame.setPeak (3300.0, 0.8, -1.5 - 2.0 * up + 1.5 * dn, sr);
+        hi.setPeak (6500.0, 0.7, -2.5, sr);
+        if (10000.0 < 0.45 * sr) top.set (false, 10000.0, sr);
         for (int i = 0; i < n; ++i)
         {
             const float pos = juce::jlimit (0.f, (float) F - 1.f, (float) ((double) (i - tr.off) / (double) tr.hop));
             const int k0 = (int) pos, k1 = juce::jmin (F - 1, k0 + 1);
-            float g = vg[(size_t) k0] + (vg[(size_t) k1] - vg[(size_t) k0]) * (pos - (float) k0);
-            if (i < fi) g *= (float) i / (float) fi;
-            if (n - 1 - i < fo) g *= (float) (n - 1 - i) / (float) fo;
-            y[(size_t) i] = hp.process (y[(size_t) i] * g);
+            const float gate = vg[(size_t) k0] + (vg[(size_t) k1] - vg[(size_t) k0]) * (pos - (float) k0);
+            y[(size_t) i] = top.process (hi.process (tame.process (body.process (hp.process (y[(size_t) i] * gate)))));
         }
 
-        // seviye: kopyanın RMS'i kaynağınkine eşit (PSOLA'da yukarı perde / aşağı formant RMS'i 5-7 dB düşürür); Seviye knob'u 1.0 = kuru ses kadar
+        // seviye: EQ SONRASI RMS = kaynak RMS'i (Seviye 1.0 = kuru ses kadar)
         double se = 0.0, ve = 0.0;
         for (int i = 0; i < n; ++i) { se += (double) srcIn[(size_t) i] * srcIn[(size_t) i]; ve += (double) y[(size_t) i] * y[(size_t) i]; }
-        if (ve > 1e-12) { const float lv = juce::jlimit (0.5f, 4.f, (float) std::sqrt (se / ve)); for (auto& v : y) v *= lv; }
+        const float lv = ve > 1e-12 ? juce::jlimit (0.2f, 5.f, (float) std::sqrt (se / ve)) : 1.f;
+
+        // sabit gecikme (5-10 ms arası): kopya lead ile aynı anda değil, hemen arkasından gelir
+        const int dly = (int) std::lround (kThickDelayMs * 0.001 * sr);
+        const int fi = juce::jmin (n / 4, (int) (0.002 * sr)), fo = juce::jmin (n / 4, (int) (0.03 * sr));
+        for (int i = dly; i < n; ++i)
+        {
+            float k = 1.f;
+            if (i < fi + dly) k *= (float) (i - dly) / (float) fi;
+            if (n - 1 - i < fo) { const float c = std::cos (juce::MathConstants<float>::halfPi * (1.f - (float) (n - 1 - i) / (float) fo)); k *= c * c; }
+            const float s = y[(size_t) (i - dly)] * lv * k;
+            oL[(size_t) i] = s; oR[(size_t) i] = s;
+        }
     }
 
     // src: mono bölge. Çıkış N = src + tailN örnek, stereo: SADECE armoni sesleri. Lead = kuru ses, zaten çıkışta (render'a lead koymak onu ikinci kez ekleyip +6 dB yapıyor, armonileri bastırıyordu).
