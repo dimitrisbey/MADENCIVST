@@ -2,13 +2,6 @@ name: Build MADENCI
 on:
   push:
   workflow_dispatch:
-    inputs:
-      version:
-        description: "Release adı (örn. v2.7)"
-        required: false
-
-permissions:
-  contents: write
 
 jobs:
   build:
@@ -27,63 +20,7 @@ jobs:
         run: cmake -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64"
       - name: Build
         run: cmake --build build --config Release --parallel
-
-      - name: Zip (macOS)
-        if: runner.os == 'macOS'
-        run: |
-          cd build/MADENCI_artefacts/Release/VST3
-          zip -ry "$GITHUB_WORKSPACE/MADENCIMAC.zip" MADENCI.vst3
       - uses: actions/upload-artifact@v4
-        if: runner.os == 'macOS'
         with:
-          name: MADENCI-macOS-vst3
-          path: MADENCIMAC.zip
-      - uses: actions/upload-artifact@v4
-        if: runner.os == 'Windows'
-        with:
-          name: MADENCI-Windows-vst3
-          path: build/MADENCI_artefacts/Release/VST3/MADENCI.vst3
-
-  release:
-    needs: build
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
-        with:
-          name: MADENCI-macOS-vst3
-          path: art/mac
-      - uses: actions/download-artifact@v4
-        with:
-          name: MADENCI-Windows-vst3
-          path: art/win
-      - name: Package
-        env:
-          INPUT_VERSION: ${{ github.event.inputs.version }}
-          COMMIT_MSG: ${{ github.event.head_commit.message }}
-        run: |
-          set -e
-          NAME="${INPUT_VERSION:-$(echo "$COMMIT_MSG" | head -n1)}"
-          NAME="${NAME:-build-${{ github.run_number }}}"
-          echo "RELEASE_NAME=$NAME" >> "$GITHUB_ENV"
-          echo "RELEASE_TAG=$(echo "$NAME" | tr -c 'A-Za-z0-9._-' '-' | sed 's/-*$//')" >> "$GITHUB_ENV"
-
-          mkdir out kurulum
-          cp art/mac/MADENCIMAC.zip out/MADENCIMAC.zip
-          cp art/win/MADENCI.vst3 out/MADENCIWIN.vst3
-
-          # KURULUM.zip: "3 - VST" içini yeni build'lerle değiştir
-          unzip -q KURULUM.zip -d kurulum
-          VST="kurulum/MADENCI/3 - VST"
-          rm -rf "$VST/macOS/MADENCI.vst3" "$VST/Windows/MADENCI.vst3"
-          unzip -q art/mac/MADENCIMAC.zip -d "$VST/macOS"
-          cp art/win/MADENCI.vst3 "$VST/Windows/MADENCI.vst3"
-          (cd kurulum && zip -qry ../out/KURULUM.zip MADENCI)
-
-      - name: Release
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          gh release delete "$RELEASE_TAG" --cleanup-tag -y || true
-          gh release create "$RELEASE_TAG" out/KURULUM.zip out/MADENCIMAC.zip out/MADENCIWIN.vst3 \
-            --title "$RELEASE_NAME" --target "${{ github.sha }}" --notes "Build #${{ github.run_number }}"
+          name: MADENCI-${{ runner.os }}-vst3
+          path: build/MADENCI_artefacts/Release/VST3/
