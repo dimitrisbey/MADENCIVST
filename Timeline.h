@@ -348,9 +348,7 @@ public:
     // İmlecin gösterdiği (DUYULAN) konum: host'un işlediği konum değil, ses cihazı gecikmesi kadar geride
     double shownTime() const
     {
-        if (phDrag) return phT;
-        if (ownTrack->isPlaying()) return clock;
-        return pendingValid ? pendingT : ownTrack->playTime.load();
+        return phDrag ? phT : shownT;   // isPlaying() ses thread'inde timer'dan önce true olabilir: clock'a değil, timer'ın yayınladığı kareye bakılır
     }
 
     // host konumunu değiştir (MMC Locate); host durmuşsa çizgi hemen yeni yere gider
@@ -1204,7 +1202,7 @@ private:
     int dragId = -1, dragMode = 0, panX0 = 0, panY0 = 0;   // dragMode: 1 gövde, 2 sol, 3 sağ, 4 track sırası, 5 fade-in, 6 fade-out
     bool panning = false, scrubbing = false, emptyClick = false, pendingValid = false, jobOn = false, aud = false, clkValid = false, rulerMoved = false, phDrag = false;
     double phT = 0.0, panPps0 = 0, rulerAnchor = 0, pendingT = 0.0, pendingSnap = 0.0, dragT0 = 0, origStart = 0, origLen = 0, panView0 = 0;
-    double clock = 0.0, clkOff = 0.0, clkWall = 0.0, clkPt = 0.0, idleShown = 0.0;
+    double clock = 0.0, clkOff = 0.0, clkWall = 0.0, clkPt = 0.0, shownT = 0.0, tickWall = 0.0;   // shownT: kare görüntüsü (updateClock'ta tek yerde hesaplanır, paint dahil herkes aynı değeri görür)
     std::function<bool (double&, double&)> autoWin;   // büyük otomasyon paneli: döngü penceresi (saniye)
     juce::uint32 autoCool = 0;
     juce::uint32 audStart = 0, cool = 0, pendingMs = 0, playDeadline = 0, lastSpaceMs = 0;
@@ -1223,7 +1221,7 @@ private:
     void rawSeek (double t)
     {
         t = juce::jmax (0.0, t);
-        pendingT = t; pendingValid = true; pendingSnap = ownTrack->playTime.load(); pendingMs = juce::Time::getMillisecondCounter();
+        pendingT = t; pendingValid = true; if (! ownTrack->isPlaying()) shownT = t; pendingSnap = ownTrack->playTime.load(); pendingMs = juce::Time::getMillisecondCounter();
         if (! HostSeek::get().locate (t)) noSeek();
     }
 
@@ -1382,24 +1380,46 @@ private:
 
     // İmleç saati: host'un işlediği konum (blok başı) gerçek zamanda ileri sarılır, jitter alt zarfla bastırılır,
     // sonra ses cihazı gecikmesi (Senkron ayarı) kadar geri çekilir. Böylece çizgi duyulan sesle aynı yerde olur.
+    // Ham saat tanısı: %TEMP%/MadenciClock.log. Sorun çözülünce false yap.
+    static constexpr bool kClkDebug = true;
+    static void clkLog (const juce::String& m)
+    {
+        if (kClkDebug) juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("MadenciClock.log")
+                           .appendText (juce::String (juce::Time::getMillisecondCounter()) + " " + m + "\n");
+    }
+
     void updateClock()
     {
         const double now = juce::Time::getMillisecondCounterHiRes() * 0.001;
         if (ownTrack->isPlaying())
         {
             const double pt = ownTrack->playTime.load(), o = pt - ownTrack->playWall.load();
-            const bool relock = ! clkValid || std::abs ((pt - clkPt) - (now - clkWall)) > 0.35;
             const bool fresh = ! clkValid;
-            if (relock) clkOff = o;                                                              // başlangıç / seek: yeniden kilitle
+            const bool hostBack = ! fresh && pt < clkPt - 1e-3;                                  // host geri atladı: gerçek seek / loop
+            const bool gap = ! fresh && std::abs ((pt - clkPt) - (now - clkWall)) > 0.35;       // ileri sıçrama / duraksama
+            if (fresh || hostBack || gap) clkOff = o;                                            // yeniden kilitle
             else clkOff = juce::jmin (o, clkOff + 0.03 * (now - clkWall));                      // host önden işlediğinde ileri sıçramayı yutar
             clkValid = true; clkPt = pt; clkWall = now;
             const double raw = juce::jmax (0.0, now + clkOff - 2.0 * ownTrack->blockSec.load() - Settings::get().syncMs.load() * 0.001);   // host bloğu önden işler: duyulana kadar ~2 blok (çıkış tamponu) geçer
-            // Çizgi geri sıçramasın: durmuşken görünen konumdan başlar, ham saat yetişene kadar bekler; çalarken asla geri gitmez (seek hariç)
-            if (fresh && std::abs (raw - idleShown) < 0.35) clock = juce::jmax (raw, idleShown);
-            else if (relock) clock = raw;
+            const double prev = clock;
+            // Stop→Play: host konumu çizilen konumun yakınındaysa devam sayılır, çizgi ham saat yetişene kadar durur (geri sıçramaz).
+            // Gerçek seek / loop (host geri atladı) ya da uzak başlangıç: çizgi anında ham saate gider. Çalarken başka hiçbir şey geri götürmez.
+            if (fresh) clock = std::abs (pt - shownT) < 0.35 ? juce::jmax (raw, shownT) : raw;
+            else if (hostBack) clock = raw;
             else clock = juce::jmax (clock, raw);
+            if (fresh) clkLog ("START pt=" + juce::String (pt, 4) + " drawn=" + juce::String (shownT, 4) + " raw=" + juce::String (raw, 4)
+                               + " oldJump=" + juce::String (raw - shownT, 4) + " sinceIdleTick=" + juce::String ((now - tickWall) * 1000.0, 1) + "ms"
+                               + " blockSec=" + juce::String (ownTrack->blockSec.load(), 4) + " syncMs=" + juce::String (Settings::get().syncMs.load()));
+            else if (hostBack || gap) clkLog (juce::String (hostBack ? "SEEK-BACK" : "GAP") + " pt=" + juce::String (pt, 4) + " prev=" + juce::String (prev, 4) + " raw=" + juce::String (raw, 4));
+            else if (raw < prev - 1e-4) clkLog ("HELD raw=" + juce::String (raw, 4) + " clock=" + juce::String (prev, 4));   // ham saat geri düştü, çizgi tutuldu
+            shownT = clock;
         }
-        else { clkValid = false; idleShown = pendingValid ? pendingT : ownTrack->playTime.load(); }
+        else
+        {
+            clkValid = false;
+            shownT = pendingValid ? pendingT : ownTrack->playTime.load();
+        }
+        tickWall = now;
     }
 
     void timerCallback() override
