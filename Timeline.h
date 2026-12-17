@@ -316,6 +316,15 @@ private:
     }
 };
 
+// GEÇİCİ tanı günlüğü: Masaüstü/MadenciClock.txt. Yazma başarısı döner. Sorun çözülünce kClkDebug = false.
+static constexpr bool kClkDebug = true;
+inline bool clkLog (const juce::String& m)
+{
+    if (! kClkDebug) return false;
+    const auto f = juce::File::getSpecialLocation (juce::File::userDesktopDirectory).getChildFile ("MadenciClock.txt");
+    return f.appendText (juce::String (juce::Time::getMillisecondCounter()) + " " + m + "\n");
+}
+
 class TimelineComponent : public juce::Component, private juce::Timer
 {
 public:
@@ -1380,14 +1389,6 @@ private:
 
     // İmleç saati: host'un işlediği konum (blok başı) gerçek zamanda ileri sarılır, jitter alt zarfla bastırılır,
     // sonra ses cihazı gecikmesi (Senkron ayarı) kadar geri çekilir. Böylece çizgi duyulan sesle aynı yerde olur.
-    // Ham saat tanısı: %TEMP%/MadenciClock.log. Sorun çözülünce false yap.
-    static constexpr bool kClkDebug = true;
-    static void clkLog (const juce::String& m)
-    {
-        if (kClkDebug) juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("MadenciClock.log")
-                           .appendText (juce::String (juce::Time::getMillisecondCounter()) + " " + m + "\n");
-    }
-
     void updateClock()
     {
         const double now = juce::Time::getMillisecondCounterHiRes() * 0.001;
