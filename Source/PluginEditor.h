@@ -410,7 +410,7 @@ private:
     juce::int64 savedStyle = 0;
     juce::Rectangle<int> savedRect;
    #endif
-    juce::Label timeLabel, status;
+    juce::Label timeLabel, status, dbgLabel;   // dbgLabel: geçici debug etiketi
     juce::Rectangle<int> barR, capA, capB, capC;   // üst bar: transport / geçmiş / zaman kapsülleri
     juce::String toastText;
     juce::uint32 toastUntil = 0;

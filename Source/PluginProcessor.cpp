@@ -656,9 +656,9 @@ void MadenciProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
         }
     if (! havePos) internalPos += n;
 
-    for (auto& L : lanes) if (L->active) L->state->playing = playing;
     if (! playing)   // durunca dry geçir
     {
+        for (auto& L : lanes) if (L->active) L->state->playing = false;
         if (havePos)   // yalnızca atomic yazma: DAW'ın durmuşken değişen konumunu UI görsün (audio thread'de kilit / ayırma yok)
             for (auto& L : lanes) if (L->active) { L->state->playTime = (double) pos / sr; L->state->stopMs = nowMs; }
         hasExpected = false;
@@ -727,6 +727,7 @@ void MadenciProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
         st.dirty = true;
         st.playTime = (double) (pos - Ld) / sr;   // duyulan konum (PDC sonrası)
         st.playWall = wall;
+        st.playing = true;   // konum + saatten SONRA: UI yeni 'playing'i eski playWall ile görmesin
         st.blockSec = (double) n / sr;
         const juce::int64 opos = pos - Ld;        // efekt zaman çizgisinde bu bloğun başı (çıkış)
 

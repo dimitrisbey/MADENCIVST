@@ -342,6 +342,17 @@ MadenciEditor::MadenciEditor (MadenciProcessor& p)
     };
 
     for (auto* l : { &status, &timeLabel }) addAndMakeVisible (l);
+    {   // GEÇİCİ: build etiketi + günlük dosyası yazma testi (Masaüstü/MadenciClock.txt)
+        const bool wrote = clkLog ("EDITOR OPEN DEBUG BUILD 01");
+        const auto f = juce::File::getSpecialLocation (juce::File::userDesktopDirectory).getChildFile ("MadenciClock.txt");
+        const bool ok = wrote && f.loadFileAsString().contains ("EDITOR OPEN DEBUG BUILD 01");
+        dbgLabel.setText (juce::String ("DEBUG BUILD 01 | LOG ") + (ok ? "OK" : "FAIL"), juce::dontSendNotification);
+        dbgLabel.setColour (juce::Label::textColourId, ok ? juce::Colours::lime : juce::Colours::red);
+        dbgLabel.setFont (uiFont (11.f, true));
+        dbgLabel.setJustificationType (juce::Justification::centredRight);
+        dbgLabel.setInterceptsMouseClicks (false, false);
+        addAndMakeVisible (dbgLabel);
+    }
     status.setJustificationType (juce::Justification::centredRight);
     status.setFont (uiFont (12.f));
 
@@ -838,6 +849,8 @@ void MadenciEditor::resized()
     const int sx = capB.getRight() + 16;
     status.setBounds (sx, 11, juce::jmax (0, top.getRight() - 8 - sx), 34);
 
+    dbgLabel.setBounds (getWidth() - 206, 0, 200, 14);
+    dbgLabel.toFront (false);
     timeline.setBounds (a);
     panel.setArea (timeline.getLocalBounds());
 }
