@@ -349,7 +349,7 @@ public:
     double shownTime() const
     {
         if (phDrag) return phT;
-        if (ownTrack->isPlaying() && clkValid) return clock;   // ilk tick'ten önce clock önceki oynatmadan kalma
+        if (ownTrack->isPlaying()) return clock;
         return pendingValid ? pendingT : ownTrack->playTime.load();
     }
 
@@ -1204,7 +1204,7 @@ private:
     int dragId = -1, dragMode = 0, panX0 = 0, panY0 = 0;   // dragMode: 1 gövde, 2 sol, 3 sağ, 4 track sırası, 5 fade-in, 6 fade-out
     bool panning = false, scrubbing = false, emptyClick = false, pendingValid = false, jobOn = false, aud = false, clkValid = false, rulerMoved = false, phDrag = false;
     double phT = 0.0, panPps0 = 0, rulerAnchor = 0, pendingT = 0.0, pendingSnap = 0.0, dragT0 = 0, origStart = 0, origLen = 0, panView0 = 0;
-    double clock = 0.0, clkOff = 0.0, clkWall = 0.0, clkPt = 0.0, parkT = 0.0, floorT = 0.0;
+    double clock = 0.0, clkOff = 0.0, clkWall = 0.0, clkPt = 0.0, idleShown = 0.0;
     std::function<bool (double&, double&)> autoWin;   // büyük otomasyon paneli: döngü penceresi (saniye)
     juce::uint32 autoCool = 0;
     juce::uint32 audStart = 0, cool = 0, pendingMs = 0, playDeadline = 0, lastSpaceMs = 0;
@@ -1388,19 +1388,18 @@ private:
         if (ownTrack->isPlaying())
         {
             const double pt = ownTrack->playTime.load(), o = pt - ownTrack->playWall.load();
-            const bool jumped = clkValid && std::abs ((pt - clkPt) - (now - clkWall)) > 0.35;
-            if (! clkValid) floorT = std::abs (pt - parkT) < 0.5 ? parkT : 0.0;   // ses park konumundan başlar: gecikme dolana kadar çizgi orada bekler
-            else if (jumped) floorT = 0.0;                                        // seek / loop: taban geçersiz
-            if (! clkValid || jumped) clkOff = o;   // başlangıç / seek: yeniden kilitle
+            const bool relock = ! clkValid || std::abs ((pt - clkPt) - (now - clkWall)) > 0.35;
+            const bool fresh = ! clkValid;
+            if (relock) clkOff = o;                                                              // başlangıç / seek: yeniden kilitle
             else clkOff = juce::jmin (o, clkOff + 0.03 * (now - clkWall));                      // host önden işlediğinde ileri sıçramayı yutar
             clkValid = true; clkPt = pt; clkWall = now;
-            clock = juce::jmax (floorT, now + clkOff - 2.0 * ownTrack->blockSec.load() - Settings::get().syncMs.load() * 0.001);   // host bloğu önden işler: duyulana kadar ~2 blok (çıkış tamponu) geçer
+            const double raw = juce::jmax (0.0, now + clkOff - 2.0 * ownTrack->blockSec.load() - Settings::get().syncMs.load() * 0.001);   // host bloğu önden işler: duyulana kadar ~2 blok (çıkış tamponu) geçer
+            // Çizgi geri sıçramasın: durmuşken görünen konumdan başlar, ham saat yetişene kadar bekler; çalarken asla geri gitmez (seek hariç)
+            if (fresh && std::abs (raw - idleShown) < 0.35) clock = juce::jmax (raw, idleShown);
+            else if (relock) clock = raw;
+            else clock = juce::jmax (clock, raw);
         }
-        else
-        {
-            clkValid = false;
-            parkT = pendingValid ? pendingT : ownTrack->playTime.load();
-        }
+        else { clkValid = false; idleShown = pendingValid ? pendingT : ownTrack->playTime.load(); }
     }
 
     void timerCallback() override
