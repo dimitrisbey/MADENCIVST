@@ -581,6 +581,7 @@ std::shared_ptr<const MadenciProcessor::Prep> MadenciProcessor::renderStutter (L
 void MadenciProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer&)
 {
     juce::ScopedNoDenormals noDenormals;
+    if (! lic->allowed()) { hasExpected = false; return; }   // lisanssız: efekt uygulanmaz, ses aynen geçer; lisans gelince seek gibi başlar
     const int n = buffer.getNumSamples(), mainCh = getChannelCountOfBus (false, 0);
     mainChN.store (mainCh, std::memory_order_relaxed);
     if (isMaster.load() || ! ringsReady.load (std::memory_order_acquire))   // master bus (Controller Mode; ring yok, worker uyur): ses aynen geçer, ama bu instance'ın penceresi (çizgi, tarama, Play / Locate beklemesi) transport'u görsün

@@ -1,5 +1,6 @@
 #pragma once
 #include "Shared.h"
+#include "License.h"
 
 struct PitchShifter
 {
@@ -359,6 +360,7 @@ public:
     void setStateInformation (const void*, int) override;
 
     std::shared_ptr<TrackState> state;
+    juce::SharedResourcePointer<LicenseManager> lic;   // tüm instance'lar tek yöneticiyi paylaşır
     static BusesProperties makeBuses();
 
     // Test / araç: worker'ı beklemeden hazırlıkları şimdi üret (workLock altında)

@@ -426,6 +426,7 @@ MadenciEditor::MadenciEditor (MadenciProcessor& p)
     timerCallback();
     startTimerHz (30);   // otomasyon çalarken knob'larda akıcı yürüsün
 
+    addChildComponent (license);   // en üstte: lisans yokken tüm arayüzü kaplar
     setSize (1120, 680);
     setResizable (true, true);
     setResizeLimits (980, 520, 7680, 4320);   // üst sınır tam ekran (8K'ya kadar) için geniş
@@ -1424,6 +1425,10 @@ void MadenciEditor::timerCallback()
     status.setColour (juce::Label::textColourId, busy ? Pal::accent.brighter (0.3f) : Pal::warn);
     status.setText (s, juce::dontSendNotification);
     scanBtn.setButtonText (busy ? TR ("Durdur") : TR ("Tara"));
+
+    const bool locked = ! proc.lic->allowed();
+    if (locked) license.setMessage (proc.lic->message());
+    if (license.isVisible() != locked) { license.setVisible (locked); if (locked) license.toFront (true); }
 }
 
 void MadenciEditor::paint (juce::Graphics& g)
@@ -1452,6 +1457,7 @@ void MadenciEditor::paint (juce::Graphics& g)
 
 void MadenciEditor::resized()
 {
+    license.setBounds (getLocalBounds());
     auto a = getLocalBounds();
     barR = a.removeFromTop (56);
     auto top = barR.reduced (16, 11);

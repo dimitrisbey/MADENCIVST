@@ -527,6 +527,49 @@ private:
     }
 };
 
+// Lisans yokken / süresi dolmuşken editörün üstünü kaplar: anahtar girişi + durum mesajı
+struct LicenseOverlay : juce::Component
+{
+    explicit LicenseOverlay (LicenseManager& m) : lm (m)
+    {
+        title.setText (TR ("Lisans gerekli"), juce::dontSendNotification);
+        title.setFont (uiFont (22.f, true));
+        info.setFont (uiFont (13.f));
+        info.setColour (juce::Label::textColourId, Pal::warn);
+        id.setText (TR ("Cihaz ID: ") + lm.machineId().substring (0, 16), juce::dontSendNotification);
+        id.setFont (uiFont (11.f));
+        id.setColour (juce::Label::textColourId, Pal::faint);
+        for (auto* l : { &title, &info, &id }) { l->setJustificationType (juce::Justification::centred); addAndMakeVisible (l); }
+        key.setTextToShowWhenEmpty ("XXXX-XXXX-XXXX-XXXX", Pal::faint);
+        key.setJustification (juce::Justification::centred);
+        key.setFont (uiFont (15.f));
+        key.onReturnKey = [this] { go(); };
+        btn.setButtonText (TR ("Etkinleştir"));
+        btn.onClick = [this] { go(); };
+        addAndMakeVisible (key); addAndMakeVisible (btn);
+        setVisible (false);
+    }
+    void setMessage (const juce::String& s) { info.setText (s, juce::dontSendNotification); }
+    void paint (juce::Graphics& g) override { g.fillAll (Pal::bg.withAlpha (0.97f)); }   // altındaki arayüze tıklanmasın diye opak; Component tıklamayı zaten yutar
+    void resized() override
+    {
+        auto r = getLocalBounds().withSizeKeepingCentre (440, 250);
+        title.setBounds (r.removeFromTop (40));
+        info.setBounds (r.removeFromTop (56));
+        key.setBounds (r.removeFromTop (36).reduced (30, 0));
+        r.removeFromTop (12);
+        btn.setBounds (r.removeFromTop (34).withSizeKeepingCentre (140, 34));
+        r.removeFromTop (14);
+        id.setBounds (r.removeFromTop (20));
+    }
+private:
+    void go() { lm.activate (key.getText()); }
+    LicenseManager& lm;
+    juce::Label title, info, id;
+    juce::TextEditor key;
+    juce::TextButton btn;
+};
+
 class MadenciEditor : public juce::AudioProcessorEditor, private juce::Timer
 {
 public:
@@ -554,6 +597,7 @@ public:
 private:
     MadenciProcessor& proc;
     MadenciLook look;
+    LicenseOverlay license { *proc.lic };
     juce::TooltipWindow tooltip { this, 450 };
     TimelineComponent timeline;
     FxPanel panel;
