@@ -13,7 +13,9 @@ namespace Pal
     inline const juce::Colour text   { 0xfff5f5f7 };
     inline const juce::Colour dim    { 0xff98989f };
     inline const juce::Colour faint  { 0xff5a5a5f };
-    inline const juce::Colour accent { 0xff0a84ff };
+    inline const juce::Colour accent { 0xffff8a1c };   // turuncu (waveform Pal::wave mavi kalır)
+    inline const juce::Colour accentHi { 0xffffb347 };
+    inline const juce::Colour accentLo { 0xffff5a12 };
     inline const juce::Colour wave   { 0xff64d2ff };
     inline const juce::Colour head   { 0xffff453a };
     inline const juce::Colour warn   { 0xffffd60a };
@@ -298,8 +300,8 @@ struct IconButton : juce::Button
         if (accentFill)
         {
             const auto c = r.withSizeKeepingCentre (juce::jmin (r.getWidth(), r.getHeight()), juce::jmin (r.getWidth(), r.getHeight()));
-            const auto a = down ? Pal::accent.darker (0.1f) : over ? Pal::accent.brighter (0.2f) : Pal::accent;
-            g.setGradientFill (juce::ColourGradient (a.brighter (0.22f), 0.f, c.getY(), a.darker (0.12f), 0.f, c.getBottom(), false));
+            const auto hi = down ? Pal::accentHi.darker (0.1f) : over ? Pal::accentHi.brighter (0.2f) : Pal::accentHi, lo = down ? Pal::accentLo.darker (0.1f) : over ? Pal::accentLo.brighter (0.15f) : Pal::accentLo;
+            g.setGradientFill (juce::ColourGradient (hi, 0.f, c.getY(), lo, 0.f, c.getBottom(), false));
             g.fillEllipse (c);
             g.setColour (juce::Colours::white.withAlpha (0.22f));
             g.drawEllipse (c.reduced (0.5f), 1.f);
@@ -398,8 +400,8 @@ struct MadenciLook : juce::LookAndFeel_V4
         const float rad = juce::jmin (r.getHeight() * 0.5f, 17.f);
         if (b.getProperties()["primary"])
         {
-            const auto a = down ? Pal::accent.darker (0.15f) : over ? Pal::accent.brighter (0.12f) : Pal::accent;
-            g.setGradientFill (juce::ColourGradient (a.brighter (0.18f), 0.f, r.getY(), a.darker (0.1f), 0.f, r.getBottom(), false));
+            const auto hi = down ? Pal::accentHi.darker (0.15f) : over ? Pal::accentHi.brighter (0.12f) : Pal::accentHi, lo = down ? Pal::accentLo.darker (0.15f) : over ? Pal::accentLo.brighter (0.1f) : Pal::accentLo;
+            g.setGradientFill (juce::ColourGradient (hi, 0.f, r.getY(), lo, 0.f, r.getBottom(), false));
             g.fillRoundedRectangle (r, rad);
             g.setColour (juce::Colours::white.withAlpha (0.2f));
             g.drawRoundedRectangle (r, rad, 1.f);

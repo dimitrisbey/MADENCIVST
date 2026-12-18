@@ -342,17 +342,6 @@ MadenciEditor::MadenciEditor (MadenciProcessor& p)
     };
 
     for (auto* l : { &status, &timeLabel }) addAndMakeVisible (l);
-    {   // GEÇİCİ: build etiketi + günlük dosyası yazma testi (Masaüstü/MadenciClock.txt)
-        const bool wrote = clkLog ("EDITOR OPEN DEBUG BUILD 01");
-        const auto f = juce::File::getSpecialLocation (juce::File::userDesktopDirectory).getChildFile ("MadenciClock.txt");
-        const bool ok = wrote && f.loadFileAsString().contains ("EDITOR OPEN DEBUG BUILD 01");
-        dbgLabel.setText (juce::String ("DEBUG BUILD 01 | LOG ") + (ok ? "OK" : "FAIL"), juce::dontSendNotification);
-        dbgLabel.setColour (juce::Label::textColourId, ok ? juce::Colours::lime : juce::Colours::red);
-        dbgLabel.setFont (uiFont (11.f, true));
-        dbgLabel.setJustificationType (juce::Justification::centredRight);
-        dbgLabel.setInterceptsMouseClicks (false, false);
-        addAndMakeVisible (dbgLabel);
-    }
     status.setJustificationType (juce::Justification::centredRight);
     status.setFont (uiFont (12.f));
 
@@ -677,8 +666,9 @@ void MadenciEditor::refreshPanel()
         setup (c.k[11], x.type == Thick ? kFormant : kTail, c.accent);
         c.k[12].setVisible (harmCard);
         setup (c.k[12], kRandom, c.accent);
-        c.k[13].setVisible (harmCard || (! fanCard && x.type == Thick));
-        setup (c.k[13], x.type == Thick ? kScaleT : kScale, c.accent);
+        c.k[13].setVisible (harmCard);
+        setup (c.k[13], kScale, c.accent);
+        c.fmtFirst = x.type == Thick;   // Kalın Ses: Formant solda, Pitch sağda
         c.k[6].setVisible (! fanCard);
         setup (c.k[6], kDryWet, c.accent);
         c.k[7].setVisible (! fanCard && (x.type == Delay || x.type == Stutter));
@@ -815,7 +805,7 @@ void MadenciEditor::paint (juce::Graphics& g)
     // logo: sadece yazı, gömülü LEVIBRUSH fontu
     static const juce::Typeface::Ptr tf = juce::Typeface::createSystemTypefaceFor (BinaryData::LEVIBRUSH_ttf, BinaryData::LEVIBRUSH_ttfSize);
     g.setFont (juce::Font (juce::FontOptions (tf).withHeight (26.f)).withExtraKerningFactor (0.12f));
-    g.setGradientFill (juce::ColourGradient (juce::Colour (0xffff5a4d), 18.f, 14.f, juce::Colour (0xffa80a14), 18.f, 42.f, false));
+    g.setGradientFill (juce::ColourGradient (Pal::accentHi, 18.f, 14.f, juce::Colour (0xffe8420a), 18.f, 42.f, false));
     g.drawText ("MADENCI", 18, 12, 150, 32, juce::Justification::centredLeft, false);
 }
 
@@ -849,8 +839,6 @@ void MadenciEditor::resized()
     const int sx = capB.getRight() + 16;
     status.setBounds (sx, 11, juce::jmax (0, top.getRight() - 8 - sx), 34);
 
-    dbgLabel.setBounds (getWidth() - 206, 0, 200, 14);
-    dbgLabel.toFront (false);
     timeline.setBounds (a);
     panel.setArea (timeline.getLocalBounds());
 }

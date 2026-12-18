@@ -128,6 +128,7 @@ public:
     Knob k[kNumKnobs];               // 0..2 efektin kendi kontrolleri (sonuncusu Seviye), 3 FAN derinliği, 4 Pan, 5 Mod (reverb / telefon), 6 Dry/Wet, 7 Ping Pong, 8 FAN yumuşatma, 9 Reverb (her efekt), 10 Karanlık, 11 Kuyruk, 12 Humanize (Harmony), 13 Scale, 14 Decay, 15 Pre-Delay, 16 Size
     ChipBar notes, fanNotes;         // Stutter / Delay hızı, FAN hızı
     CloseBtn close;
+    bool fmtFirst = false;           // Kalın Ses: Formant (11) Pitch'in (0) soluna
     juce::Rectangle<int> sep;        // sağ grubu ayıran çizgi
     juce::Image shadow;              // paint(): gölge önbelleği (kart boyutuyla birlikte yenilenir)
 
@@ -212,7 +213,9 @@ public:
         auto kr = in.removeFromTop (112);
         std::vector<int> right, left;
         for (int i : { levelIdx, 4, 9, 6 }) if (i >= 0 && k[i].isVisible()) right.push_back (i);
-        for (int i : { 0, 1, 2, 12, 5, 11, 13, 7, 10, 3, 8 }) if (i != levelIdx && k[i].isVisible()) left.push_back (i);
+        std::vector<int> order { 0, 1, 2, 12, 5, 11, 13, 7, 10, 3, 8 };
+        if (fmtFirst) std::swap (order[0], order[5]);   // Formant (11) en sola, Pitch (0) yerine; 0 sonra gelir
+        for (int i : order) if (i != levelIdx && k[i].isVisible()) left.push_back (i);
         auto rr = kr.removeFromRight (right.empty() ? 0 : (int) right.size() * 94 - 10);
         sep = left.empty() || right.empty() ? juce::Rectangle<int>() : juce::Rectangle<int> (rr.getX() - 9, kr.getY() + 12, 1, kr.getHeight() - 24);
         for (int i : right) { k[i].setBounds (rr.removeFromLeft (84)); rr.removeFromLeft (10); }
@@ -410,7 +413,7 @@ private:
     juce::int64 savedStyle = 0;
     juce::Rectangle<int> savedRect;
    #endif
-    juce::Label timeLabel, status, dbgLabel;   // dbgLabel: geçici debug etiketi
+    juce::Label timeLabel, status;
     juce::Rectangle<int> barR, capA, capB, capC;   // üst bar: transport / geçmiş / zaman kapsülleri
     juce::String toastText;
     juce::uint32 toastUntil = 0;

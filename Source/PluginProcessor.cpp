@@ -219,7 +219,7 @@ MadenciProcessor::Key MadenciProcessor::keyOf (const Effect& e, double bpm) cons
     }
     else if (e.type == Thick)
     {
-        k.a = e.p[0]; k.b = e.formant; k.div = e.scale;
+        k.a = e.p[0]; k.b = e.formant;
         k.ch = 1469598103934665603ull;   // FNV-1a: eğriler değişince yeniden render
         for (int ki : { 0, 11 }) for (float v : e.ac[ki]) { std::uint32_t u; std::memcpy (&u, &v, 4); k.ch = (k.ch ^ u) * 1099511628211ull; }
     }
@@ -533,7 +533,7 @@ std::shared_ptr<const MadenciProcessor::Prep> MadenciProcessor::renderThick (Lan
 
     auto p = std::make_shared<Prep>();
     p->id = e.id; p->key = k; p->t0 = k.s; p->srcHash = h;
-    harmony::thick (src, sr, e, k.div, p->d[0], p->d[1]);
+    harmony::thick (src, sr, e, p->d[0], p->d[1]);
     return p;
 }
 
@@ -925,7 +925,8 @@ void MadenciProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
                     float s[2] = { pl.p->d[0][(size_t) k] * pl.gain, pl.p->d[1][(size_t) k] * pl.gain };
                     pl.mod.apply (tin, s);
                     if (pl.e != nullptr) rvFeed (*pl.e, pl.aRv, pl.mod, s, pl.mod.wet (tin));
-                    putAdd (pl.gi, false, s, pl.mod.wet (tin));
+                    if (pl.e != nullptr && pl.e->type == Thick) putRep (pl.gi, false, s, pl.mod.wet (tin));   // vokalin kendisi: (1-w)*kuru + w*kaydırılmış (faz iptali yok)
+                    else putAdd (pl.gi, false, s, pl.mod.wet (tin));
                 }
             }
 
