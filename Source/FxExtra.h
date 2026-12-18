@@ -179,3 +179,38 @@ private:
         return a + f * (buf[c][(size_t) ((i + 1) & mask)] - a);
     }
 };
+// Efekt başına canlı EQ (stereo, bant başına bir biquad). Katsayılar update() ile 32 örnekte bir güncellenir (otomasyonda da ayırmasız)
+struct EqRun
+{
+    struct Sec { float b0 = 1.f, b1 = 0.f, b2 = 0.f, a1 = 0.f, a2 = 0.f, z1[2] = {}, z2[2] = {}; } s[kEqN];
+    EqState cache;
+    bool primed = false;
+    unsigned cnt = 0;
+
+    void reset() { for (auto& x : s) { x.z1[0] = x.z1[1] = x.z2[0] = x.z2[1] = 0.f; } primed = false; cnt = 0; }
+    void update (const EqState& st, double sr)
+    {
+        for (int i = 0; i < kEqN; ++i)
+        {
+            if (primed && st.b[i] == cache.b[i]) continue;
+            const auto c = eqDesign (st.b[i], sr);
+            s[i].b0 = (float) c.b0; s[i].b1 = (float) c.b1; s[i].b2 = (float) c.b2; s[i].a1 = (float) c.a1; s[i].a2 = (float) c.a2;
+        }
+        cache = st; primed = true;
+    }
+    void process (float* x)
+    {
+        for (int i = 0; i < kEqN; ++i)
+        {
+            if (! cache.b[i].on) continue;
+            auto& q = s[i];
+            for (int c = 0; c < 2; ++c)
+            {
+                const float in = x[c], y = q.b0 * in + q.z1[c];
+                q.z1[c] = q.b1 * in - q.a1 * y + q.z2[c];
+                q.z2[c] = q.b2 * in - q.a2 * y;
+                x[c] = y;
+            }
+        }
+    }
+};

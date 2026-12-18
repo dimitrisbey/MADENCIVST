@@ -53,6 +53,69 @@ inline const NoteDef& noteDef (int i)
 constexpr int kPanN = 64;   // PANBOIII: efekt sesinin başından sonuna 64 noktalı pan eğrisi (-1 sol .. +1 sağ)
 constexpr int kNumKnobs = 17;   // efekt kartındaki kontrol sayısı (PluginEditor FxCard::k; 14..16 reverb baloncuğunda): her birine otomasyon eğrisi yazılabilir, bkz. curveOf
 
+// ---- EQ (efekt çıkışı): Pro-Q tarzı en çok kEqN bant. Sabit durum Effect::eq, otomasyon Effect::eqa (konuma göre anahtar kareler) ----
+constexpr int kEqN = 8;
+enum EqType { EqBell = 0, EqLowShelf, EqHighShelf, EqLowCut, EqHighCut, EqNotch, kNumEqTypes };
+struct EqBand
+{
+    bool on = false; int type = EqBell; float f = 1000.f, g = 0.f, q = 1.f;
+    bool operator== (const EqBand& o) const { return on == o.on && type == o.type && f == o.f && g == o.g && q == o.q; }
+};
+struct EqState
+{
+    EqBand b[kEqN];
+    bool any() const { for (const auto& x : b) if (x.on) return true; return false; }
+    bool operator== (const EqState& o) const { return std::equal (b, b + kEqN, o.b); }
+};
+struct EqKey { float u = 0.f; EqState s; };   // u: 0..1 (efekt otomasyon penceresi boyunca), tam EQ durumu
+
+struct EqCoef { double b0 = 1.0, b1 = 0.0, b2 = 0.0, a1 = 0.0, a2 = 0.0; };
+inline EqCoef eqDesign (const EqBand& b, double sr)   // RBJ biquad; kapalı bant = geçirgen
+{
+    EqCoef c;
+    if (! b.on) return c;
+    const double w = juce::MathConstants<double>::twoPi * juce::jlimit (10.0, sr * 0.45, (double) b.f) / sr, cs = std::cos (w), sn = std::sin (w);
+    const double q = juce::jlimit (0.1, 24.0, (double) b.q), al = sn / (2.0 * q), A = std::pow (10.0, (double) b.g / 40.0), be = 2.0 * std::sqrt (A) * al;
+    double n0 = 1, n1 = 0, n2 = 0, d0 = 1, d1 = 0, d2 = 0;
+    switch (b.type)
+    {
+        case EqLowShelf:  n0 = A * ((A + 1) - (A - 1) * cs + be); n1 = 2 * A * ((A - 1) - (A + 1) * cs); n2 = A * ((A + 1) - (A - 1) * cs - be);
+                          d0 = (A + 1) + (A - 1) * cs + be; d1 = -2 * ((A - 1) + (A + 1) * cs); d2 = (A + 1) + (A - 1) * cs - be; break;
+        case EqHighShelf: n0 = A * ((A + 1) + (A - 1) * cs + be); n1 = -2 * A * ((A - 1) + (A + 1) * cs); n2 = A * ((A + 1) + (A - 1) * cs - be);
+                          d0 = (A + 1) - (A - 1) * cs + be; d1 = 2 * ((A - 1) - (A + 1) * cs); d2 = (A + 1) - (A - 1) * cs - be; break;
+        case EqLowCut:    n0 = (1 + cs) * 0.5; n1 = -(1 + cs); n2 = n0; d0 = 1 + al; d1 = -2 * cs; d2 = 1 - al; break;
+        case EqHighCut:   n0 = (1 - cs) * 0.5; n1 = 1 - cs; n2 = n0; d0 = 1 + al; d1 = -2 * cs; d2 = 1 - al; break;
+        case EqNotch:     n0 = 1; n1 = -2 * cs; n2 = 1; d0 = 1 + al; d1 = -2 * cs; d2 = 1 - al; break;
+        default:          n0 = 1 + al * A; n1 = -2 * cs; n2 = 1 - al * A; d0 = 1 + al / A; d1 = -2 * cs; d2 = 1 - al / A; break;   // bell
+    }
+    c.b0 = n0 / d0; c.b1 = n1 / d0; c.b2 = n2 / d0; c.a1 = d1 / d0; c.a2 = d2 / d0;
+    return c;
+}
+inline double eqMagDb (const EqCoef& c, double f, double sr)
+{
+    const double w = juce::MathConstants<double>::twoPi * f / sr, c1 = std::cos (w), s1 = std::sin (w), c2 = std::cos (2 * w), s2 = std::sin (2 * w);
+    const double nr = c.b0 + c.b1 * c1 + c.b2 * c2, ni = -(c.b1 * s1 + c.b2 * s2), dr = 1 + c.a1 * c1 + c.a2 * c2, di = -(c.a1 * s1 + c.a2 * s2);
+    return 10.0 * std::log10 (juce::jmax (1e-20, (nr * nr + ni * ni) / juce::jmax (1e-20, dr * dr + di * di)));
+}
+// Otomasyonlu EQ: anahtarlar arası f (logaritmik), g, q doğrusal; bant açık / tür farklıysa yarıda geçer. u: 0..1
+inline EqState eqAt (const EqState& base, const std::vector<EqKey>& k, double u)
+{
+    if (k.empty()) return base;
+    if (u <= (double) k.front().u) return k.front().s;
+    if (u >= (double) k.back().u) return k.back().s;
+    const auto it = std::upper_bound (k.begin(), k.end(), (float) u, [] (float x, const EqKey& a) { return x < a.u; });
+    const auto& A = *(it - 1); const auto& B = *it;
+    const float t = (float) ((u - (double) A.u) / juce::jmax (1e-6, (double) (B.u - A.u)));
+    EqState o = A.s;
+    for (int i = 0; i < kEqN; ++i)
+    {
+        const auto &a = A.s.b[i], &b = B.s.b[i];
+        if (a.on && b.on && a.type == b.type) { o.b[i].f = a.f * std::pow (b.f / a.f, t); o.b[i].g = a.g + (b.g - a.g) * t; o.b[i].q = a.q + (b.q - a.q) * t; }
+        else if (t >= 0.5f) o.b[i] = b;
+    }
+    return o;
+}
+
 struct Effect
 {
     int id = 0, type = 0;
@@ -84,6 +147,8 @@ struct Effect
     float rvDecay = 0.5f, rvPre = 0.f, rvSize = 0.5f;   // Reverb baloncuğu: DECAY (0..1), PRE-DELAY (ms), SIZE (0..1), bkz. RvSpace
     int xg = 0;                         // CROSS TRACK: 0 = tek track'te. Aynı xg'li efektler farklı track'lerde birer kopyadır; konum / uzunluk birlikte değişir, çizimde tek saydam kutu olarak görünür
     int parent = 0;                     // yalnızca motor listesinde (flattenFx): alt efektin ana efektinin id'si, 0 = ana efekt
+    EqState eq;                         // EQ + Reverb düğmesindeki EQ: efektin çıkışına (reverb'den önce) uygulanır
+    std::vector<EqKey> eqa;             // EQ otomasyonu: boşsa sabit EQ, doluysa u'ya göre sıralı anahtar kareler (sağ tık ile çalarken kaydedilir)
     std::vector<Effect> subs;           // EKLE ile bu efektin üstüne eklenenler (Fan hariç: o 'fan' alanlarında). Konum / uzunluk ana efektten gelir, bkz. flattenFx
 };
 

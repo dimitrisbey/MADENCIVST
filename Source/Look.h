@@ -123,6 +123,18 @@ namespace Icon
         p.addEllipse (.18f, .42f, .16f, .16f);
         return p;
     }
+    inline juce::Path eq()        // EQ eğrisi + tepe noktası (EQ + Reverb düğmesi)
+    {
+        juce::Path w;
+        for (int i = 0; i <= 24; ++i)
+        {
+            const float x = .10f + .80f * (float) i / 24.f, t = (x - .5f) / .15f, y = .64f - .40f * std::exp (-t * t);
+            if (i == 0) w.startNewSubPath (x, y); else w.lineTo (x, y);
+        }
+        auto p = stroked (w, .09f);
+        p.addEllipse (.41f, .16f, .18f, .18f);
+        return p;
+    }
     inline juce::Path speaker()   // seviye
     {
         juce::Path p;

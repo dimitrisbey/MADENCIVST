@@ -196,6 +196,7 @@ void MadenciProcessor::resetDsp()
         for (auto& p : L->sps) p.reset();
         L->thickId = L->sthickId = -1;
         for (auto& S : L->rvs) { S.id = 0; S.fed = false; S.in[0] = S.in[1] = 0.f; S.rv.reset(); }
+        for (auto& S : L->eqs) { S.id = 0; S.fed = false; S.run.reset(); }
         for (int c = 0; c < 2; ++c) { L->phn[c].reset(); L->sphn[c].reset(); }
         L->dk.reset(); L->sdk.reset(); L->teq.reset(); L->steq.reset();
         L->phoneOn = L->darkOn = L->sphoneOn = L->sdarkOn = false;
@@ -798,6 +799,7 @@ void MadenciProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
                     {
                         L.plays.push_back ({ p.get(), e.p[fxInfo (e.type).n - 1], Mod::make (e, (double) p->t0, (double) p->d[0].size(), bpm, sr) });
                         if (! sub) L.plays.back().gi = cgi;
+                        L.plays.back().eq = &e;
                         if (e.type != Stutter) { L.plays.back().e = &e; L.plays.back().aRv = hasCurve (e, 9); }
                         have = true;
                     }
@@ -881,6 +883,18 @@ void MadenciProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
 
             float add[2] = { 0.f, 0.f }, gs[2] = { 0.f, 0.f };   // gs: alt Delay / Tape Stop'un okuyacağı, ana efektlerin ürettiği ses
             for (auto& g : L.grp) g.g[0] = g.g[1] = 0.f;
+            // EQ (EQ + Reverb düğmesi): efektin çıkışına, reverb'den önce. Otomasyon anahtarları varsa çalma konumuna göre, yoksa sabit EQ. Katsayılar 32 örnekte bir
+            auto eqFx = [&] (const Effect& e, const Mod& m, float* s)
+            {
+                if (! e.eq.any() && e.eqa.empty()) return;
+                Lane::EqSlot* S = nullptr; Lane::EqSlot* fr = nullptr;
+                for (auto& q : L.eqs) { if (q.id == e.id) { S = &q; break; } if (q.id == 0 && fr == nullptr) fr = &q; }
+                if (S == nullptr) { if (fr == nullptr) return; S = fr; S->id = e.id; S->run.reset(); }
+                S->fed = true;
+                if ((S->run.cnt++ & 31u) == 0)
+                    S->run.update (e.eqa.empty() ? e.eq : eqAt (e.eq, e.eqa, juce::jlimit (0.0, 1.0, ((double) tin - m.a) * m.invLen)), sr);
+                S->run.process (s);
+            };
             // Reverb knobu (her efekt): efektin çıkışı (wg ağırlıklı) efektin kendi reverbine girer, çıkış sesin ÜSTÜNE eklenir
             auto rvFeed = [&] (const Effect& e, bool aRv, const Mod& m, const float* y, float wg)
             {
@@ -924,6 +938,7 @@ void MadenciProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
                 {
                     float s[2] = { pl.p->d[0][(size_t) k] * pl.gain, pl.p->d[1][(size_t) k] * pl.gain };
                     pl.mod.apply (tin, s);
+                    if (pl.eq != nullptr) eqFx (*pl.eq, pl.mod, s);
                     if (pl.e != nullptr) rvFeed (*pl.e, pl.aRv, pl.mod, s, pl.mod.wet (tin));
                     if (pl.e != nullptr && pl.e->type == Thick) putRep (pl.gi, false, s, pl.mod.wet (tin));   // vokalin kendisi: (1-w)*kuru + w*kaydırılmış (faz iptali yok)
                     else putAdd (pl.gi, false, s, pl.mod.wet (tin));
@@ -979,6 +994,7 @@ void MadenciProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
                         }
                     }
                     v.mod.apply (tin, d2);
+                    eqFx (e, v.mod, d2);
                     rvFeed (e, v.aRv, v.mod, d2, v.mod.wet (tin));
                     putAdd (v.gi, v.sub, d2, v.mod.wet (tin));
                     continue;
@@ -1034,6 +1050,7 @@ void MadenciProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
                     s[0] *= e.p[1]; s[1] *= e.p[1];
                 }
                 v.mod.apply (tin, s);   // Fan tipinde s = kuru ses, FAN uygulanır
+                eqFx (e, v.mod, s);
                 // Kuru sesin yerini alır; kenarlarda 2 ms yumuşak geçiş. Ek lane'lerde kuru ses çıkışta yok: sadece efekt eklenir.
                 const float edgeE = e.type == TapeStop ? (float) juce::jmax (1.0, 0.015 * sr) : edgeN;   // tape geri açılınca canlı sese 15 ms'lik geçiş
                 const float fa = (float) (tin - v.a), fb = (float) (v.b - tin);
@@ -1074,6 +1091,7 @@ void MadenciProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
             o0[i] += add[0];
             if (o1 != nullptr) o1[i] += add[1];
         }
+        for (auto& q : L.eqs) { if (q.id != 0 && ! q.fed) q.id = 0; q.fed = false; }   // bu blokta beslenmeyen efektin EQ yuvası boşalır
         L.head.store (pos + n - 1);   // worker: ring bu konuma kadar yazıldı
         if (endsHere) { ++L.refreshTick; worker.notify(); }
         if (needRender) worker.notify();
@@ -1099,6 +1117,24 @@ void MadenciProcessor::updateTrackProperties (const TrackProperties& p)
 }
 
 juce::AudioProcessorEditor* MadenciProcessor::createEditor() { return new MadenciEditor (*this); }
+
+static juce::String eqText (const EqState& st)
+{
+    juce::StringArray a;
+    for (const auto& b : st.b) { a.add (b.on ? "1" : "0"); a.add (juce::String (b.type)); a.add (juce::String (b.f, 2)); a.add (juce::String (b.g, 2)); a.add (juce::String (b.q, 3)); }
+    return a.joinIntoString (" ");
+}
+static bool eqParse (const juce::StringArray& t, int o, EqState& st)
+{
+    if (t.size() < o + kEqN * 5) return false;
+    for (int i = 0; i < kEqN; ++i)
+    {
+        auto& b = st.b[i]; const int j = o + i * 5;
+        b.on = t[j].getIntValue() != 0; b.type = juce::jlimit (0, (int) kNumEqTypes - 1, t[j + 1].getIntValue());
+        b.f = juce::jlimit (20.f, 20000.f, t[j + 2].getFloatValue()); b.g = juce::jlimit (-24.f, 24.f, t[j + 3].getFloatValue()); b.q = juce::jlimit (0.1f, 18.f, t[j + 4].getFloatValue());
+    }
+    return true;
+}
 
 void writeEffect (juce::XmlElement* x, const Effect& e)
 {
@@ -1133,6 +1169,13 @@ void writeEffect (juce::XmlElement* x, const Effect& e)
     x->setAttribute ("scl", e.scale);
     x->setAttribute ("sauto", e.scaleAuto);
     x->setAttribute ("fmt", (double) e.formant);
+    if (e.eq.any()) x->setAttribute ("eq", eqText (e.eq));
+    if (! e.eqa.empty())
+    {
+        juce::StringArray ks;
+        for (const auto& k : e.eqa) ks.add (juce::String (k.u, 5) + " " + eqText (k.s));
+        x->setAttribute ("eqa", ks.joinIntoString ("|"));
+    }
     if (hasWet (e))
     {
         juce::StringArray wv;
@@ -1207,6 +1250,13 @@ Effect readEffect (const juce::XmlElement& x, int ver)
     e.rvDecay = juce::jlimit (0.f, 1.f, (float) x.getDoubleAttribute ("rvd", 0.5));
     e.rvPre = juce::jlimit (0.f, 250.f, (float) x.getDoubleAttribute ("rvp", 0.0));
     e.rvSize = juce::jlimit (0.f, 1.f, (float) x.getDoubleAttribute ("rvs", 0.5));
+    eqParse (juce::StringArray::fromTokens (x.getStringAttribute ("eq"), false), 0, e.eq);
+    for (const auto& ks : juce::StringArray::fromTokens (x.getStringAttribute ("eqa"), "|", ""))
+    {
+        const auto t = juce::StringArray::fromTokens (ks, false);
+        EqKey k; k.u = juce::jlimit (0.f, 1.f, t[0].getFloatValue());
+        if (eqParse (t, 1, k.s) && (e.eqa.empty() || k.u >= e.eqa.back().u)) e.eqa.push_back (k);
+    }
     const auto wv = juce::StringArray::fromTokens (x.getStringAttribute ("wcv"), false);
     for (int i = 0; i < kPanN && i < wv.size(); ++i) e.wc[i] = juce::jlimit (-1.f, 1.f, wv[i].getFloatValue());
     const auto lv = juce::StringArray::fromTokens (x.getStringAttribute ("lvl"), false);

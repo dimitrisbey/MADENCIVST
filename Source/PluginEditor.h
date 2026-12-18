@@ -116,6 +116,24 @@ struct Notch : juce::Component
     void mouseUp (const juce::MouseEvent& e) override { if (e.mouseWasClicked() && contains (e.getPosition()) && onClick) onClick(); }
 };
 
+// "EQ + Reverb": knob görünümünde ama düğme. Sol tık = baloncuk (Reverb / Decay / Pre-Delay / Size + EQ). Halka Reverb miktarını gösterir
+struct EqRvBtn : Knob
+{
+    bool eqOn = false;   // EQ'da açık bant ya da otomasyon var: yazıda "EQ" görünür
+    EqRvBtn()
+    {
+        setScrollWheelEnabled (false);
+        fmt = [this] (double v) { return (eqOn ? TR ("EQ · ") : juce::String()) + juce::String (juce::roundToInt (v)) + "%"; };
+    }
+    void mouseDown (const juce::MouseEvent&) override {}
+    void mouseDrag (const juce::MouseEvent&) override {}
+    void mouseDoubleClick (const juce::MouseEvent&) override {}
+    void mouseWheelMove (const juce::MouseEvent&, const juce::MouseWheelDetails&) override {}
+    void mouseUp (const juce::MouseEvent& e) override { if (! e.mods.isPopupMenu() && e.mouseWasClicked() && contains (e.getPosition()) && onClick) onClick(); }
+};
+
+struct AutoEditor;   // PluginEditor.cpp
+
 // Tek efektin kontrol kartı (ana efekt, FAN katmanı ya da EKLE ile eklenen efekt)
 class FxCard : public juce::Component
 {
@@ -124,8 +142,9 @@ public:
     juce::Colour accent { Pal::faint };
     int levelIdx = -1;               // k[] içinde Seviye'nin indeksi (efekte göre 0..2), yoksa -1
     juce::Label title;
-    static constexpr int kRvK = 14;  // k[14..16]: reverb baloncuğunun knob'ları (kartta durmaz, RvBubble gösterir)
+    static constexpr int kRvK = 14;  // k[14..16] ve k[9] (Reverb): baloncuğun knob'ları (kartta durmaz, RvBubble gösterir); kartta onların yerinde eq düğmesi var
     Knob k[kNumKnobs];               // 0..2 efektin kendi kontrolleri (sonuncusu Seviye), 3 FAN derinliği, 4 Pan, 5 Mod (reverb / telefon), 6 Dry/Wet, 7 Ping Pong, 8 FAN yumuşatma, 9 Reverb (her efekt), 10 Karanlık, 11 Kuyruk, 12 Humanize (Harmony), 13 Scale, 14 Decay, 15 Pre-Delay, 16 Size
+    EqRvBtn eq;                      // EQ + Reverb (Seviye ile Pan arasında)
     ChipBar notes, fanNotes;         // Stutter / Delay hızı, FAN hızı
     CloseBtn close;
     bool fmtFirst = false;           // Kalın Ses: Formant (11) Pitch'in (0) soluna
@@ -138,15 +157,16 @@ public:
         title.setInterceptsMouseClicks (false, false);
         for (auto* c : std::initializer_list<juce::Component*> { &title, &notes, &fanNotes, &close })
             addAndMakeVisible (c);
-        for (int i = 0; i < kRvK; ++i) addChildComponent (k[i]);
+        for (int i = 0; i < kRvK; ++i) if (i != 9) addChildComponent (k[i]);
+        addChildComponent (eq);
     }
 
-    // Pan, Dry/Wet, Seviye kartın en sağında, diğer kontrollerden dikey çizgiyle ayrılır
-    bool isRight (int i) const { return i == levelIdx || i == 4 || i == 6 || i == 9; }
+    // Seviye, EQ + Reverb, Pan, Dry/Wet kartın en sağında, diğer kontrollerden dikey çizgiyle ayrılır
+    bool isRight (int i) const { return i == levelIdx || i == 4 || i == 6; }
 
     int wantedW() const
     {
-        int nl = 0, nr = 0; for (int i = 0; i < kRvK; ++i) if (k[i].isVisible()) (isRight (i) ? nr : nl)++;
+        int nl = 0, nr = eq.isVisible() ? 1 : 0; for (int i = 0; i < kRvK; ++i) if (k[i].isVisible()) (isRight (i) ? nr : nl)++;
         const int chips = notes.isVisible() || fanNotes.isVisible() ? 470 : 0;
         return juce::jmax (chips, 2 * kPad + (nl + nr) * 94 - 10 + (nl > 0 && nr > 0 ? 18 : 0), 250);
     }
@@ -212,13 +232,13 @@ public:
         in.removeFromTop (6);
         auto kr = in.removeFromTop (112);
         std::vector<int> right, left;
-        for (int i : { levelIdx, 4, 9, 6 }) if (i >= 0 && k[i].isVisible()) right.push_back (i);
+        for (int i : { levelIdx, 9, 4, 6 }) if (i == 9 ? eq.isVisible() : i >= 0 && k[i].isVisible()) right.push_back (i);   // 9: eq düğmesi (Seviye ile Pan arasında)
         std::vector<int> order { 0, 1, 2, 12, 5, 11, 13, 7, 10, 3, 8 };
         if (fmtFirst) std::swap (order[0], order[5]);   // Formant (11) en sola, Pitch (0) yerine; 0 sonra gelir
         for (int i : order) if (i != levelIdx && k[i].isVisible()) left.push_back (i);
         auto rr = kr.removeFromRight (right.empty() ? 0 : (int) right.size() * 94 - 10);
         sep = left.empty() || right.empty() ? juce::Rectangle<int>() : juce::Rectangle<int> (rr.getX() - 9, kr.getY() + 12, 1, kr.getHeight() - 24);
-        for (int i : right) { k[i].setBounds (rr.removeFromLeft (84)); rr.removeFromLeft (10); }
+        for (int i : right) { (i == 9 ? static_cast<juce::Component&> (eq) : static_cast<juce::Component&> (k[i])).setBounds (rr.removeFromLeft (84)); rr.removeFromLeft (10); }
         for (int i : left) { k[i].setBounds (kr.removeFromLeft (84)); kr.removeFromLeft (10); }
         if (notes.isVisible())    notes.setBounds (in.removeFromTop (36).withTrimmedTop (4));
         if (fanNotes.isVisible()) fanNotes.setBounds (in.removeFromTop (36).withTrimmedTop (4));
@@ -436,6 +456,8 @@ private:
     void showToast (const juce::String&);
     void setColourMode (int m);
     void openAuto (int ki, juce::Component& src, int sub);   // ki: kontrol indeksi (FxCard::k). sub: -1 ana efekt, >= 0 alt efekt
+    void openEq (juce::Component& src, int sub, bool live);   // EQ penceresi: live = sağ tık, çalarken hareket ettirilen EQ kaydedilir (otomasyon)
+    void hookAuto (AutoEditor&, int eid, int sub);            // oynatma konumu / seek / Boşluk / döngü bağlantıları (otomasyon ve EQ penceresi ortak)
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (MadenciEditor)
 };
