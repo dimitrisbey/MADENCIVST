@@ -31,6 +31,10 @@ struct AutoEditor : juce::Component, private juce::Timer
     std::function<void()> onSpace;                  // Boşluk: oynat / durdur
     std::function<void (bool)> onBig;               // panel büyüdü / küçüldü / kapandı: büyükken çizgi otomasyonun sonunda başa döner
     bool scrubbing = false;
+    std::function<juce::String (float)> valueText;  // eğri değeri (-1..1) -> knob'daki gerçek değer yazısı (fare yanındaki baloncuk)
+    bool bubbleOn = false; juce::Point<float> bubblePos; juce::String bubbleTxt;
+    static constexpr int kHdr = 28;                 // başlık şeridi yüksekliği: çizginin (kHdr) üstü tıklamaları yok sayar
+    static constexpr int kW = 380, kH = 236;        // küçük panel boyutu
 
     // çentik: aynı pencerede küçük <-> büyük, ~180 ms yumuşak geçiş (CallOutBox sınırları ile içerik boyutu birlikte kayar)
     juce::Component::SafePointer<juce::Component> ed;
@@ -45,7 +49,7 @@ struct AutoEditor : juce::Component, private juce::Timer
           title (std::move (ttl)), topTxt (std::move (top)), botTxt (std::move (bot))
     {
         std::copy (curveOf (sb >= 0 ? e.subs[(size_t) sb] : e, k), curveOf (sb >= 0 ? e.subs[(size_t) sb] : e, k) + kPanN, v);
-        setSize (360, 200);
+        setSize (kW, kH);
         setWantsKeyboardFocus (true);
         getProperties().set ("accent", (juce::int64) col.getARGB());   // callout çerçevesi efekt rengiyle ışır (Look.h)
         startTimerHz (30);
@@ -73,7 +77,7 @@ struct AutoEditor : juce::Component, private juce::Timer
         }
         else   // küçük pencerenin konumunu CallOutBox'a hesaplat, sonra başlangıca geri koy
         {
-            setSize (360, 200);
+            setSize (kW, kH);
             box->setArrowSize (16.f);
             box->updatePosition (target, fitArea());
             m1 = box->getBounds();
@@ -126,7 +130,7 @@ struct AutoEditor : juce::Component, private juce::Timer
     void mouseExit (const juce::MouseEvent&) override { if (notchHot) { notchHot = false; repaint(); } }
 
     float sgn() const { return isPan ? -1.f : 1.f; }   // pan'da yukarı = sol (-1)
-    juce::Rectangle<float> plot() const { return getLocalBounds().toFloat().withTrimmedTop (34.f).reduced (16.f, 12.f); }
+    juce::Rectangle<float> plot() const { return getLocalBounds().toFloat().withTrimmedTop ((float) kHdr).reduced (14.f, 10.f); }
     float yOf (float val) const { const auto r = plot(); return r.getCentreY() - sgn() * val * r.getHeight() * 0.5f; }
 
     void paint (juce::Graphics& g) override
@@ -145,17 +149,17 @@ struct AutoEditor : juce::Component, private juce::Timer
 
         // başlık: FxCard'daki gibi renkli nokta + ince ayırıcı
         g.setColour (col.withAlpha (0.28f));
-        g.fillEllipse (16.f, 12.f, 14.f, 14.f);
+        g.fillEllipse (14.f, 7.f, 14.f, 14.f);
         g.setColour (col);
-        g.fillEllipse (19.f, 15.f, 8.f, 8.f);
+        g.fillEllipse (17.f, 10.f, 8.f, 8.f);
         g.setColour (Pal::text);
-        g.setFont (uiFont (15.f, true));
-        g.drawText (title, 38, 8, 170, 22, juce::Justification::centredLeft, false);
+        g.setFont (uiFont (14.f, true).withExtraKerningFactor (0.04f));
+        g.drawText (title, 36, 3, 170, 22, juce::Justification::centredLeft, false);
         g.setColour (Pal::dim);
-        g.setFont (uiFont (11.f));
-        g.drawText (TR ("Çiz · çift tık = sıfırla"), getLocalBounds().withTrimmedRight (16).withHeight (30), juce::Justification::centredRight, false);
-        g.setColour (juce::Colours::white.withAlpha (0.06f));
-        g.fillRect (16.f, 34.f, W - 32.f, 1.f);
+        g.setFont (uiFont (10.5f));
+        g.drawText (TR ("Çiz · çift tık = sıfırla"), getLocalBounds().withTrimmedRight (14).withHeight (kHdr - 2), juce::Justification::centredRight, false);
+        { juce::ColourGradient lg (col.withAlpha (0.0f), 14.f, 0.f, col.withAlpha (0.0f), W - 14.f, 0.f, false);
+          lg.addColour (0.5, col.withAlpha (0.45f)); g.setGradientFill (lg); g.fillRect (14.f, (float) kHdr, W - 28.f, 1.f); }   // ayırıcı: kenarlarda sönen, ortada efekt renginde
 
         // çizim alanı: çukur yuva
         juce::Path rp; rp.addRoundedRectangle (r, 12.f);
@@ -217,6 +221,25 @@ struct AutoEditor : juce::Component, private juce::Timer
             g.setColour (juce::Colours::white.withAlpha (scrubbing ? 1.f : 0.9f));
             g.fillRoundedRectangle (x - 6.f, r.getY() - 5.f, 12.f, 10.f, 4.f);
         }
+        if (bubbleOn && bubbleTxt.isNotEmpty())   // çizerken farenin sağında anlık değer baloncuğu (sığmazsa sola geçer)
+        {
+            const auto f = uiFont (12.f, true);
+            juce::GlyphArrangement ga; ga.addLineOfText (f, bubbleTxt, 0.f, 0.f);
+            const float bw = ga.getBoundingBox (0, -1, true).getWidth() + 18.f, bh = 22.f;
+            float bx = bubblePos.x + 16.f;
+            if (bx + bw > W - 4.f) bx = bubblePos.x - 16.f - bw;
+            const float by = juce::jlimit ((float) kHdr + 2.f, (float) getHeight() - bh - 2.f, bubblePos.y - bh * 0.5f);
+            const juce::Rectangle<float> b (bx, by, bw, bh);
+            g.setColour (juce::Colours::black.withAlpha (0.35f));
+            g.fillRoundedRectangle (b.translated (0.f, 2.f), 8.f);
+            g.setColour (Pal::card.darker (0.6f).withAlpha (0.96f));
+            g.fillRoundedRectangle (b, 8.f);
+            g.setColour (col.withAlpha (0.75f));
+            g.drawRoundedRectangle (b.reduced (0.5f), 8.f, 1.f);
+            g.setColour (Pal::text);
+            g.setFont (f);
+            g.drawText (bubbleTxt, b, juce::Justification::centred, false);
+        }
     }
 
     void mouseDown (const juce::MouseEvent& e) override
@@ -224,11 +247,20 @@ struct AutoEditor : juce::Component, private juce::Timer
         if (notch().expanded (6.f, 4.f).contains (e.position)) { last = -1; startMorph(); return; }
         if (morphing) return;
         if (nearHandle (e.position)) { scrubbing = true; last = -1; scrubTo (e.position.x); return; }
-        FxHistory::get().beginGesture(); last = -1; draw (e.position, e.mods.isShiftDown());   // çizim = tek Undo işlemi
-    }   // çizim = tek Undo işlemi
-    void mouseDrag (const juce::MouseEvent& e) override { if (scrubbing) { scrubTo (e.position.x); return; } if (last >= 0) draw (e.position, e.mods.isShiftDown()); }
-    void mouseUp (const juce::MouseEvent&) override { if (scrubbing) { scrubbing = false; if (onScrub) onScrub (0.0, true); repaint(); return; } if (last < 0) return; if (auto* h = FxHistory::peek()) h->endGesture(); last = -1; }
-    void mouseDoubleClick (const juce::MouseEvent&) override { std::fill (std::begin (v), std::end (v), 0.f); push(); }
+        if (e.position.y <= (float) kHdr) { last = -1; return; }   // başlık çizgisinin üstü: otomasyon yazma
+        FxHistory::get().beginGesture(); last = -1; draw (e.position, e.mods.isShiftDown()); showBubble (e.position);   // çizim = tek Undo işlemi
+    }
+    void mouseDrag (const juce::MouseEvent& e) override { if (scrubbing) { scrubTo (e.position.x); return; } if (last >= 0) { draw (e.position, e.mods.isShiftDown()); showBubble (e.position); } }
+    void mouseUp (const juce::MouseEvent&) override { bubbleOn = false; repaint(); if (scrubbing) { scrubbing = false; if (onScrub) onScrub (0.0, true); return; } if (last < 0) return; if (auto* h = FxHistory::peek()) h->endGesture(); last = -1; }
+    void mouseDoubleClick (const juce::MouseEvent& e) override { if (e.position.y <= (float) kHdr) return; std::fill (std::begin (v), std::end (v), 0.f); push(); }
+
+    void showBubble (juce::Point<float> p)
+    {
+        const auto r = plot();
+        const int i = juce::jlimit (0, kPanN - 1, juce::roundToInt ((p.x - r.getX()) / r.getWidth() * (float) (kPanN - 1)));
+        bubbleTxt = valueText ? valueText (v[i]) : juce::String (v[i], 2);
+        bubblePos = p; bubbleOn = true; repaint();
+    }
 
     void draw (juce::Point<float> p, bool smooth = false)
     {
@@ -521,10 +553,11 @@ private:
 // Otomasyon penceresi: küçük = knob'un yanında callout; çentikle aynı pencerede büyür (plugin ekranının ortası) / küçülür
 static void showAutoEditor (std::shared_ptr<TrackState> t, const Effect& e, int ki, int sub, juce::String ttl, juce::String top, juce::String bot,
                             juce::Rectangle<int> target, juce::Component::SafePointer<juce::Component> ed, std::function<double()> playU,
-                            std::function<void (double, bool)> scrub, std::function<void()> space, std::function<void (bool)> onBig)
+                            std::function<void (double, bool)> scrub, std::function<void()> space, std::function<void (bool)> onBig,
+                            std::function<juce::String (float)> valueText)
 {
     auto ae = std::make_unique<AutoEditor> (t, e, ki, sub, ttl, top, bot);
-    ae->playU = playU; ae->onScrub = scrub; ae->onSpace = space; ae->onBig = onBig; ae->ed = ed; ae->target = target;
+    ae->playU = playU; ae->onScrub = scrub; ae->onSpace = space; ae->onBig = onBig; ae->valueText = std::move (valueText); ae->ed = ed; ae->target = target;
     juce::Component::SafePointer<AutoEditor> sp (ae.get());
     auto& box = juce::CallOutBox::launchAsynchronously (std::move (ae), target, nullptr);
     if (ed != nullptr) box.setLookAndFeel (&ed->getLookAndFeel());   // masaüstündeki kutu editörün görünümünü almaz: kart çerçevesi (Look.h) için verilir
@@ -573,7 +606,20 @@ void MadenciEditor::openAuto (int ki, juce::Component& src, int sub)
         if (sp == nullptr) return;
         sp->timeline.setAutoLoop (on ? std::function<bool (double&, double&)> (win) : nullptr);
     };
-    showAutoEditor (t, e, ki, sub, ttl, top, bot, src.getScreenBounds(), sp.getComponent(), playU, scrub, space, onBig);
+    // fare baloncuğu: eğri değeri -> knob'un gösterdiği gerçek değer (motorla aynı eşleme, bkz. autoShown)
+    juce::Component::SafePointer<Knob> ks (&kn);
+    const double base = kn.getValue(), mn = kn.getMinimum(), mx = kn.getMaximum();
+    const bool lvl = ki < 3 && ki == fxInfo (x.type).n - 1;
+    auto valueText = [ks, base, mn, mx, ki, lvl] (float c) -> juce::String
+    {
+        double out;
+        if (ki == 4) out = juce::jlimit (-1.0, 1.0, base / 100.0 + c) * 100.0;
+        else if (ki == 6) { const double w = base / 100.0; out = (c < 0.f ? w * (1.0 + c) : w + (1.0 - w) * c) * 100.0; }
+        else if (lvl) out = base * (c < 0.f ? 1.0 + c : 1.0 + 0.5 * c);
+        else out = c < 0.f ? base + (base - mn) * c : base + (mx - base) * c;
+        return ks != nullptr ? ks->text (out) : juce::String (out, 1);
+    };
+    showAutoEditor (t, e, ki, sub, ttl, top, bot, src.getScreenBounds(), sp.getComponent(), playU, scrub, space, onBig, valueText);
 }
 
 void MadenciEditor::editCard (int ci, const std::function<void (Effect&)>& fn)
