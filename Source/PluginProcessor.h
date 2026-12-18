@@ -272,6 +272,7 @@ struct Mod
             m.repEnd = m.repLen * stutterReps (e, bpm);
             m.fiN = juce::jmin (m.fiN, m.repN); m.foN = juce::jmin (m.foN, m.repN - m.fiN);
         }
+        if (e.type == Delay) m.fiN = m.foN = 0.0;   // Delay: fade tüm yankı penceresine değil, her yankının kaynak bölgesine ayrı uygulanır (processBlock, yankı döngüsü)
         m.invFi = m.fiN > 0.0 ? 1.0 / m.fiN : 0.0; m.invFo = m.foN > 0.0 ? 1.0 / m.foN : 0.0; m.invLen = 1.0 / m.len;
         if (m.pan && ! m.panCurve) panGains (e.pan, 0.0, e.panPos, m.pgl, m.pgr);
         m.cyc = juce::jmax (1.0, stutterSlice (e.fanDiv, bpm) * sr);   // 1 döngü = bir nota süresi

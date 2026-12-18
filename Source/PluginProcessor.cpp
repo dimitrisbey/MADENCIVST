@@ -955,7 +955,10 @@ void MadenciProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
                             if (src < v.s0 || src >= v.s1) continue;
                             const float fo = (float) (src - v.sa), fe = (float) (v.sn - 1 - (src - v.sa));
                             const float edge = (fo >= edgeN && fe >= edgeN) ? 1.f : juce::jmin (1.f, fo / edgeN, fe / edgeN);   // sadece 2 ms'lik kenarlarda bölme
-                            const float g = (v.aReps ? e.p[1] * (float) (reps - k + 1) / (float) reps : v.g[k - 1]) * edge;
+                            float fg = 1.f;   // fade-in / fade-out her yankıda bölgenin başında / sonunda
+                            if (e.fadeIn > 0.0) fg *= fadeShape ((float) juce::jlimit (0.0, 1.0, (double) fo / (e.fadeIn * sr)), e.fadeInC);
+                            if (e.fadeOut > 0.0) fg *= fadeShape ((float) juce::jlimit (0.0, 1.0, (double) fe / (e.fadeOut * sr)), e.fadeOutC);
+                            const float g = (v.aReps ? e.p[1] * (float) (reps - k + 1) / (float) reps : v.g[k - 1]) * edge * fg;
                             const size_t ri = (size_t) (src & L.ringMask);
                             float c2[2];
                             if (pp) { const float m = 0.5f * (RG[0][ri] + RG[1][ri]) * g; c2[0] = (k & 1) != 0 ? m : 0.f; c2[1] = (k & 1) != 0 ? 0.f : m; }   // PING PONG: tek yankı sırayla sol, çift yankı sağ
