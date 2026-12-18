@@ -1209,9 +1209,9 @@ private:
     juce::Point<int> mqA, mqB;
     std::vector<int> mqBase;
     int dragId = -1, dragMode = 0, panX0 = 0, panY0 = 0;   // dragMode: 1 gövde, 2 sol, 3 sağ, 4 track sırası, 5 fade-in, 6 fade-out
-    bool panning = false, scrubbing = false, emptyClick = false, pendingValid = false, jobOn = false, aud = false, clkValid = false, rulerMoved = false, phDrag = false;
+    bool panning = false, scrubbing = false, emptyClick = false, pendingValid = false, jobOn = false, stopHold = false, holdRefSet = false, aud = false, clkValid = false, rulerMoved = false, phDrag = false;
     double phT = 0.0, panPps0 = 0, rulerAnchor = 0, pendingT = 0.0, pendingSnap = 0.0, dragT0 = 0, origStart = 0, origLen = 0, panView0 = 0;
-    double clock = 0.0, clkOff = 0.0, clkWall = 0.0, clkPt = 0.0, shownT = 0.0, tickWall = 0.0;   // shownT: kare görüntüsü (updateClock'ta tek yerde hesaplanır, paint dahil herkes aynı değeri görür)
+    double holdT = 0.0, holdRef = 0.0, clock = 0.0, clkOff = 0.0, clkWall = 0.0, clkPt = 0.0, shownT = 0.0, tickWall = 0.0;   // shownT: kare görüntüsü (updateClock'ta tek yerde hesaplanır, paint dahil herkes aynı değeri görür)
     std::function<bool (double&, double&)> autoWin;   // büyük otomasyon paneli: döngü penceresi (saniye)
     juce::uint32 autoCool = 0;
     juce::uint32 audStart = 0, cool = 0, pendingMs = 0, playDeadline = 0, lastSpaceMs = 0;
@@ -1230,7 +1230,7 @@ private:
     void rawSeek (double t)
     {
         t = juce::jmax (0.0, t);
-        pendingT = t; pendingValid = true; if (! ownTrack->isPlaying()) shownT = t; pendingSnap = ownTrack->playTime.load(); pendingMs = juce::Time::getMillisecondCounter();
+        stopHold = false; pendingT = t; pendingValid = true; if (! ownTrack->isPlaying()) shownT = t; pendingSnap = ownTrack->playTime.load(); pendingMs = juce::Time::getMillisecondCounter();
         if (! HostSeek::get().locate (t)) noSeek();
     }
 
@@ -1394,6 +1394,7 @@ private:
         const double now = juce::Time::getMillisecondCounterHiRes() * 0.001;
         if (ownTrack->isPlaying())
         {
+            stopHold = false;
             const double pt = ownTrack->playTime.load(), o = pt - ownTrack->playWall.load();
             const bool fresh = ! clkValid;
             const bool hostBack = ! fresh && pt < clkPt - 1e-3;                                  // host geri atladı: gerçek seek / loop
@@ -1417,8 +1418,18 @@ private:
         }
         else
         {
+            // Durma: host durma konumunu ham blok konumundan (ses cihazı gecikmesi kadar ileride/farklı) bildirir.
+            // Çizgi duyulan son yerde kalır; host konumu durma raporundan SONRA değişirse (DAW'da elle taşındı) gösterim host'a geçer.
+            if (clkValid) { stopHold = ! pendingValid && ! phDrag; holdT = shownT; holdRefSet = false; }
             clkValid = false;
-            shownT = pendingValid ? pendingT : ownTrack->playTime.load();
+            if (stopHold)
+            {
+                const double pt = ownTrack->playTime.load();
+                if (pendingValid) stopHold = false;
+                else if (! holdRefSet) { if ((juce::int32) (ownTrack->stopMs.load() - ownTrack->blockMs.load()) >= 0) { holdRef = pt; holdRefSet = true; } }
+                else if (pt != holdRef) stopHold = false;
+            }
+            shownT = stopHold ? holdT : (pendingValid ? pendingT : ownTrack->playTime.load());
         }
         tickWall = now;
     }

@@ -171,7 +171,7 @@ public:
 
         juce::Graphics::ScopedSaveState ss (g);
         g.reduceClipRegion (p, {});
-        g.setGradientFill (juce::ColourGradient (Pal::card.brighter (0.14f), 0.f, c.getY(), Pal::card.darker (0.22f), 0.f, c.getBottom(), false));
+        g.setGradientFill (juce::ColourGradient (Pal::card.brighter (0.02f), 0.f, c.getY(), Pal::card.darker (0.45f), 0.f, c.getBottom(), false));
         g.fillRect (c);
         // efekt renginde çok hafif ışıma (sol üstten)
         g.setGradientFill (juce::ColourGradient (accent.withAlpha (0.16f), c.getX() + 36.f, c.getY() + 10.f, accent.withAlpha (0.f), c.getX() + c.getWidth() * 0.75f, c.getY() + 10.f, true));

@@ -4,12 +4,12 @@
 
 namespace Pal
 {
-    inline const juce::Colour bg     { 0xff0e0f12 };
-    inline const juce::Colour panel  { 0xff17181c };
-    inline const juce::Colour lane   { 0xff121316 };
-    inline const juce::Colour card   { 0xff2a2a2d };
-    inline const juce::Colour field  { 0xff353538 };
-    inline const juce::Colour line   { 0xff2c2d33 };
+    inline const juce::Colour bg     { 0xff08090b };
+    inline const juce::Colour panel  { 0xff0f1013 };
+    inline const juce::Colour lane   { 0xff0b0c0e };
+    inline const juce::Colour card   { 0xff1b1c1f };
+    inline const juce::Colour field  { 0xff26272b };
+    inline const juce::Colour line   { 0xff202127 };
     inline const juce::Colour text   { 0xfff5f5f7 };
     inline const juce::Colour dim    { 0xff98989f };
     inline const juce::Colour faint  { 0xff5a5a5f };
@@ -467,7 +467,7 @@ struct MadenciLook : juce::LookAndFeel_V4
         {
             juce::Graphics::ScopedSaveState ss (g);
             g.reduceClipRegion (path);
-            g.setGradientFill (juce::ColourGradient (Pal::card.brighter (0.14f), 0.f, b.getY(), Pal::card.darker (0.22f), 0.f, b.getBottom(), false));
+            g.setGradientFill (juce::ColourGradient (Pal::card.brighter (0.02f), 0.f, b.getY(), Pal::card.darker (0.45f), 0.f, b.getBottom(), false));
             g.fillRect (b);
             g.setGradientFill (juce::ColourGradient (ac.withAlpha (0.20f), b.getX() + 50.f, b.getY() + 10.f, ac.withAlpha (0.f), b.getX() + b.getWidth() * 0.8f, b.getY() + 10.f, true));   // efekt renginde ışıma
             g.fillRect (b);
