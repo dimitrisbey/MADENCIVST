@@ -357,7 +357,7 @@ struct MadenciLook : juce::LookAndFeel_V4
         setColour (TextEditor::focusedOutlineColourId, Pal::accent);
         setColour (TextEditor::highlightColourId, Pal::accent.withAlpha (0.4f));
         setColour (CaretComponent::caretColourId, Pal::text);
-        setColour (PopupMenu::backgroundColourId, Pal::card);
+        setColour (PopupMenu::backgroundColourId, Pal::card.withAlpha (0.99f));   // opak değil: yuvarlak köşeli menü
         setColour (PopupMenu::textColourId, Pal::text);
         setColour (PopupMenu::headerTextColourId, Pal::dim);
         setColour (PopupMenu::highlightedBackgroundColourId, Pal::accent.withAlpha (0.35f));
@@ -370,6 +370,13 @@ struct MadenciLook : juce::LookAndFeel_V4
     juce::Font getTextButtonFont (juce::TextButton&, int) override { return uiFont (13.f, true); }
     juce::Font getComboBoxFont (juce::ComboBox&) override { return uiFont (13.f); }
     juce::Font getPopupMenuFont() override { return uiFont (13.f); }
+    int getPopupMenuBorderSize() override { return 6; }
+    void drawPopupMenuBackground (juce::Graphics& g, int w, int h) override
+    {
+        const auto r = juce::Rectangle<float> ((float) w, (float) h).reduced (1.f);
+        g.setColour (Pal::card); g.fillRoundedRectangle (r, 11.f);
+        g.setColour (Pal::dim.withAlpha (0.22f)); g.drawRoundedRectangle (r.reduced (0.5f), 11.f, 1.f);
+    }
 
     void drawLinearSlider (juce::Graphics& g, int x, int y, int w, int h, float pos, float, float,
                            juce::Slider::SliderStyle, juce::Slider& s) override

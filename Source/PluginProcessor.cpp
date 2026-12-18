@@ -884,7 +884,8 @@ void MadenciProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
             float add[2] = { 0.f, 0.f }, gs[2] = { 0.f, 0.f };   // gs: alt Delay / Tape Stop'un okuyacağı, ana efektlerin ürettiği ses
             for (auto& g : L.grp) g.g[0] = g.g[1] = 0.f;
             // EQ (EQ + Reverb düğmesi): efektin çıkışına, reverb'den önce. Otomasyon anahtarları varsa çalma konumuna göre, yoksa sabit EQ. Katsayılar 32 örnekte bir
-            auto eqFx = [&] (const Effect& e, const Mod& m, float* s)
+            const juce::int64 eqRamp = juce::jmax<juce::int64> (1, (juce::int64) (0.012 * sr));   // EQ'nun efekt başında devreye / sonunda devreden çıkış süresi (12 ms): soğuk filtre geçişi ve ani EQ farkı tık yapmasın
+            auto eqFx = [&] (const Effect& e, const Mod& m, float* s, juce::int64 wa, juce::int64 wb)
             {
                 const bool au = e.eqMode != 0 && ! e.eqa.empty();   // Off: otomasyon duyulmaz
                 const bool tap = specTap().id.load (std::memory_order_relaxed) == e.id;   // EQ penceresi açık: EQ sonrası ses spektrum için kaydedilir
@@ -895,7 +896,10 @@ void MadenciProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
                 S->fed = true;
                 if ((S->run.cnt++ & 31u) == 0)
                     S->run.update (! au ? e.eq : eqAt (e.eq, e.eqa, juce::jlimit (0.0, 1.0, ((double) tin - m.a) * m.invLen)), sr);
-                S->run.process (s);
+                const float x0 = s[0], x1 = s[1];
+                S->run.process (s);   // filtre pencere boyunca hep çalışır (ısınır); karışım kenarlarda 0'dan 1'e / 1'den 0'a kayar
+                const juce::int64 d = juce::jmin (tin - wa, wb - tin);
+                if (d < eqRamp) { const float g = (float) juce::jmax<juce::int64> (0, d) / (float) eqRamp; s[0] = x0 + g * (s[0] - x0); s[1] = x1 + g * (s[1] - x1); }
                 if (tap) specTap().push (s, sr);
             };
             // Reverb knobu (her efekt): efektin çıkışı (wg ağırlıklı) efektin kendi reverbine girer, çıkış sesin ÜSTÜNE eklenir
@@ -941,7 +945,7 @@ void MadenciProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
                 {
                     float s[2] = { pl.p->d[0][(size_t) k] * pl.gain, pl.p->d[1][(size_t) k] * pl.gain };
                     pl.mod.apply (tin, s);
-                    if (pl.eq != nullptr) eqFx (*pl.eq, pl.mod, s);
+                    if (pl.eq != nullptr) eqFx (*pl.eq, pl.mod, s, (juce::int64) pl.mod.a, (juce::int64) (pl.mod.a + pl.mod.len));
                     if (pl.e != nullptr) rvFeed (*pl.e, pl.aRv, pl.mod, s, pl.mod.wet (tin));
                     if (pl.e != nullptr && pl.e->type == Thick) putRep (pl.gi, false, s, pl.mod.wet (tin));   // vokalin kendisi: (1-w)*kuru + w*kaydırılmış (faz iptali yok)
                     else putAdd (pl.gi, false, s, pl.mod.wet (tin));
@@ -997,7 +1001,7 @@ void MadenciProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
                         }
                     }
                     v.mod.apply (tin, d2);
-                    eqFx (e, v.mod, d2);
+                    eqFx (e, v.mod, d2, v.a, v.b);
                     rvFeed (e, v.aRv, v.mod, d2, v.mod.wet (tin));
                     putAdd (v.gi, v.sub, d2, v.mod.wet (tin));
                     continue;
@@ -1053,7 +1057,7 @@ void MadenciProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
                     s[0] *= e.p[1]; s[1] *= e.p[1];
                 }
                 v.mod.apply (tin, s);   // Fan tipinde s = kuru ses, FAN uygulanır
-                eqFx (e, v.mod, s);
+                eqFx (e, v.mod, s, v.a, v.b);
                 // Kuru sesin yerini alır; kenarlarda 2 ms yumuşak geçiş. Ek lane'lerde kuru ses çıkışta yok: sadece efekt eklenir.
                 const float edgeE = e.type == TapeStop ? (float) juce::jmax (1.0, 0.015 * sr) : edgeN;   // tape geri açılınca canlı sese 15 ms'lik geçiş
                 const float fa = (float) (tin - v.a), fb = (float) (v.b - tin);

@@ -631,6 +631,8 @@ struct EqEditor : AutoEditor
     bool touching = false;          // bant tutuluyor: live'da çalma ilerledikçe kayıt sürer
     float lastW = -1.f, tol = 0.003f;
     juce::Point<float> downNode;
+    int newIdx = -1; juce::uint32 newT = 0;   // son basışta oluşan bant: aynı çift tıkın 2. basışı silmesin
+    static constexpr float kEdge = 12.f;      // sol / sağ kenar bölgesi (px): burada oluşturulan bant Low Cut / High Cut olur
 
     EqEditor (std::shared_ptr<TrackState> s, const Effect& e, int sb)
         : AutoEditor (std::move (s), e, 9, sb, "EQ", {}, {})
@@ -708,12 +710,12 @@ struct EqEditor : AutoEditor
     bool timeAxis() const override { return false; }
     juce::String hint() const override
     {
-        if (mode == 0) return TR ("Çift tık: ekle / sil · tekerlek: Q");
+        if (mode == 0) return TR ("Bas + sürükle: ekle · kenardan: Low/High Cut · çift tık: sil · tekerlek: Q");
         if (mode == 2) return TR ("Otomasyon çalınıyor");
-        return TR ("Çalarken sürükle · çift tık: ekle/sil");
+        return TR ("Çalarken sürükle · bas: ekle · çift tık: sil");
     }
 
-    juce::Rectangle<float> graph() const { auto r = plot(); if (live) r.removeFromBottom ((float) kStrip + 2.f); return r; }
+    juce::Rectangle<float> graph() const { auto r = plot(); r.removeFromBottom ((float) kStrip + 2.f); return r; }
     juce::Rectangle<float> strip() const { auto r = plot(); return r.removeFromBottom ((float) kStrip); }
     float xOf (float f) const { const auto r = graph(); return r.getX() + r.getWidth() * std::log (f / kF0) / std::log (kF1 / kF0); }
     float fOf (float x) const { const auto r = graph(); return kF0 * std::pow (kF1 / kF0, juce::jlimit (0.f, 1.f, (x - r.getX()) / r.getWidth())); }
@@ -785,16 +787,41 @@ struct EqEditor : AutoEditor
         if (h != hover) { hover = h; repaint(); }
         if (h >= 0) setMouseCursor (juce::MouseCursor::PointingHandCursor);
     }
+    int newBand (juce::Point<float> p)
+    {
+        int fr = -1;
+        for (int i = 0; i < kEqN && fr < 0; ++i) if (! cur.b[i].on) fr = i;
+        if (fr < 0) return -1;
+        const auto r = graph();
+        auto& b = cur.b[fr];
+        b = EqBand(); b.on = true; b.f = fOf (p.x); b.g = gOfY (p.y); if (std::abs (b.g) < 0.2f) b.g = 0.f;
+        if (p.x - r.getX() < kEdge) { b.type = EqLowCut; b.q = 0.71f; b.g = 0.f; }
+        else if (r.getRight() - p.x < kEdge) { b.type = EqHighCut; b.q = 0.71f; b.g = 0.f; }
+        return fr;
+    }
     void plotDown (const juce::MouseEvent& e) override
     {
         const auto p = e.position;
-        if (live && strip().expanded (0.f, 4.f).contains (p)) { scrubbing = true; last = -1; scrubTo (p.x); return; }
-        const int h = hit (p);
+        if (strip().expanded (0.f, 4.f).contains (p)) { scrubbing = true; last = -1; scrubTo (p.x); return; }
+        int h = hit (p);
         if (e.mods.isPopupMenu()) { if (h >= 0) { sel = h; bandMenu (h); } return; }
-        sel = h; repaint();
-        if (h < 0) return;
-        if (! canWrite()) { showHint (p); return; }
-        FxHistory::get().beginGesture();
+        if (h < 0)   // boşluğa bas: bant oluşur, basılı tutup sürükleyerek ayarlanır (sol / sağ kenar = Low / High Cut)
+        {
+            sel = -1; repaint();
+            if (! graph().contains (p)) return;
+            if (! canWrite()) { showHint (p); return; }
+            FxHistory::get().beginGesture();
+            h = newBand (p);
+            if (h < 0) { if (auto* g = FxHistory::peek()) g->endGesture(); return; }
+            newIdx = h; newT = juce::Time::getMillisecondCounter();
+            sel = h; commit();
+        }
+        else
+        {
+            sel = h; repaint();
+            if (! canWrite()) { showHint (p); return; }
+            FxHistory::get().beginGesture();
+        }
         drag = h; touching = true; lastW = -1.f; downNode = nodeAt (h);
     }
     void plotDrag (const juce::MouseEvent& e) override
@@ -816,21 +843,13 @@ struct EqEditor : AutoEditor
     void plotDouble (const juce::MouseEvent& e) override
     {
         const auto p = e.position;
-        if (live && strip().contains (p)) { if (mode == 1 && ! keys.empty()) { FxHistory::Group gg; keys.clear(); pushEq(); } return; }   // zaman şeridi: otomasyonu sil
+        if (strip().contains (p)) { if (mode != 2 && ! keys.empty()) { FxHistory::Group gg; keys.clear(); pushEq(); } return; }   // zaman şeridi: otomasyonu sil
         if (! graph().contains (p)) return;
         if (! canWrite()) { showHint (p); return; }
-        FxHistory::Group gg;
         const int h = hit (p);
-        if (h >= 0) { cur.b[h].on = false; if (sel == h) sel = -1; drag = -1; }   // düğüme çift tık: sil
-        else                                                                       // boşluğa çift tık: ekle
-        {
-            int fr = -1;
-            for (int i = 0; i < kEqN && fr < 0; ++i) if (! cur.b[i].on) fr = i;
-            if (fr < 0) return;
-            auto& b = cur.b[fr];
-            b = EqBand(); b.on = true; b.f = fOf (p.x); b.g = gOfY (p.y); if (std::abs (b.g) < 0.2f) b.g = 0.f;
-            sel = fr;
-        }
+        if (h < 0 || (h == newIdx && juce::Time::getMillisecondCounter() - newT < 600)) return;   // ekleme artık basınca olur; çift tıkın ilk basışı yeni bandı oluşturduysa silme
+        FxHistory::Group gg;
+        cur.b[h].on = false; if (sel == h) sel = -1; drag = -1;   // düğüme çift tık: sil
         commit();
     }
     void mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& w) override
@@ -841,15 +860,62 @@ struct EqEditor : AutoEditor
         cur.b[i].q = juce::jlimit (0.1f, 18.f, cur.b[i].q * std::exp ((w.isReversed ? -w.deltaY : w.deltaY) * 3.f));
         commit();
     }
+    struct TypeItem : juce::PopupMenu::CustomComponent
+    {
+        int type; bool on; juce::Colour c; juce::String name;
+        TypeItem (int t, bool isOn, juce::Colour col, juce::String n) : juce::PopupMenu::CustomComponent (true), type (t), on (isOn), c (col), name (std::move (n)) {}
+        void getIdealSize (int& w, int& h) override { w = 176; h = 32; }
+        juce::Path shape (juce::Rectangle<float> r) const   // türün frekans yanıtı küçük çizimi
+        {
+            const auto sg = [] (float x) { return 1.f / (1.f + std::exp (-x)); };
+            juce::Path p;
+            for (int n = 0; n <= 24; ++n)
+            {
+                const float x = (float) n / 24.f; float y = 0.5f;
+                switch (type)
+                {
+                    case EqLowShelf:  y = 0.68f - 0.42f * (1.f - sg ((x - 0.5f) * 10.f)); break;
+                    case EqHighShelf: y = 0.68f - 0.42f * sg ((x - 0.5f) * 10.f); break;
+                    case EqLowCut:    y = 0.28f + 0.55f * (1.f - sg ((x - 0.4f) * 12.f)); break;
+                    case EqHighCut:   y = 0.28f + 0.55f * sg ((x - 0.6f) * 12.f); break;
+                    case EqNotch:     y = 0.28f + 0.55f * std::exp (-std::pow ((x - 0.5f) / 0.08f, 2.f)); break;
+                    default:          y = 0.78f - 0.55f * std::exp (-std::pow ((x - 0.5f) / 0.2f, 2.f)); break;
+                }
+                const float px = r.getX() + r.getWidth() * x, py = r.getY() + r.getHeight() * y;
+                if (n == 0) p.startNewSubPath (px, py); else p.lineTo (px, py);
+            }
+            return p;
+        }
+        void paint (juce::Graphics& g) override
+        {
+            const auto b = getLocalBounds().toFloat().reduced (3.f, 1.f);
+            const bool hot = isItemHighlighted();
+            if (hot) { g.setColour (c.withAlpha (0.20f)); g.fillRoundedRectangle (b, 7.f); }
+            if (type < 0)   // Sil
+            {
+                g.setColour (hot ? Pal::head.brighter (0.2f) : Pal::head.withAlpha (0.85f)); g.setFont (uiFont (13.f, true));
+                g.drawText (name, b.withTrimmedLeft (12.f).toNearestInt(), juce::Justification::centredLeft, false);
+                return;
+            }
+            const auto ic = juce::Rectangle<float> (b.getX() + 8.f, b.getCentreY() - 8.f, 30.f, 16.f);
+            g.setColour (hot || on ? c : Pal::dim);
+            g.strokePath (shape (ic), juce::PathStrokeType (1.8f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+            g.setColour (on || hot ? Pal::text : Pal::dim.brighter (0.25f)); g.setFont (uiFont (13.f, on));
+            g.drawText (name, b.withTrimmedLeft (48.f).toNearestInt(), juce::Justification::centredLeft, false);
+            if (on) { g.setColour (c); g.fillEllipse (b.getRight() - 16.f, b.getCentreY() - 3.f, 6.f, 6.f); }
+        }
+    };
+
     void bandMenu (int i)
     {
         static const char* const names[] = { "Bell", "Low Shelf", "High Shelf", "Low Cut", "High Cut", "Notch" };
         juce::PopupMenu m;
-        for (int t = 0; t < kNumEqTypes; ++t) m.addItem (t + 1, names[t], true, cur.b[i].type == t);
+        const auto bc = bandCol (i);
+        for (int t = 0; t < kNumEqTypes; ++t) m.addCustomItem (t + 1, std::make_unique<TypeItem> (t, cur.b[i].type == t, bc, names[t]));
         m.addSeparator();
-        m.addItem (100, TR ("Sil"));
+        m.addCustomItem (100, std::make_unique<TypeItem> (-1, false, Pal::head, TR ("Sil")));
         juce::Component::SafePointer<EqEditor> sp (this);
-        m.showMenuAsync (juce::PopupMenu::Options(), [sp, i] (int r)
+        m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (this).withMinimumWidth (176), [sp, i] (int r)
         {
             if (sp == nullptr || r == 0 || ! sp->canWrite()) return;
             FxHistory::Group gg;
@@ -950,10 +1016,10 @@ struct EqEditor : AutoEditor
                 g.drawText (juce::String (sel + 1) + "  " + names[cur.b[sel].type] + "   " + bandText (sel), r.reduced (10.f, 6.f).toNearestInt(), juce::Justification::topLeft, false);
             }
             else if (! cur.any())
-                g.drawText (TR ("Bant eklemek için çift tıkla"), r.toNearestInt(), juce::Justification::centred, false);
+                g.drawText (TR ("Bant eklemek için bas ve sürükle"), r.toNearestInt(), juce::Justification::centred, false);
         }
 
-        if (live)   // zaman şeridi: anahtar kareler + oynatma konumu (x = otomasyon penceresi boyunca, çizim alanının tam genişliği)
+        // zaman şeridi (Off / Write / Read hepsinde): anahtar kareler + oynatma konumu (x = otomasyon penceresi boyunca, çizim alanının tam genişliği)
         {
             const auto st = strip();
             g.setColour (juce::Colours::white.withAlpha (0.06f));
