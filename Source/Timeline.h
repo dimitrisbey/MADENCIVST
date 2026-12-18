@@ -2205,7 +2205,21 @@ private:
         for (const auto& G : groups)
         {
             const auto b = groupRect (tr, G);
-            if (! b.getSmallestIntegerContainer().expanded (6).intersects (clip)) continue;
+            // stutter tekrarları / delay yankıları / swell kuyruğu kutunun dışına taşar: kırpma bunlara göre
+            float xl = b.getX(), xr = b.getRight();
+            for (auto& m : G.m)
+            {
+                const auto trk = tr[(size_t) m.first];
+                for (const auto& e : *trk->getEffects())
+                {
+                    if (e.id != m.second) continue;
+                    const double bpm = effBpm (trk->hostBpm);
+                    if (e.type == ReverseReverb) xl = juce::jmin (xl, (float) timeToX (e.start - leadSeconds (e, bpm)));
+                    else if (e.type == Stutter) xl = juce::jmin (xl, (float) timeToX (e.start - stutterReps (e, bpm) * stutterSlice (e.div, bpm)));
+                    else if (e.type == Delay) xr = juce::jmax (xr, (float) timeToX (e.start + e.length + delayReps (e, bpm) * stutterSlice (e.div, bpm)));
+                }
+            }
+            if (xr + 8.f < (float) clip.getX() || xl - 8.f > (float) clip.getRight() || b.getBottom() < (float) clip.getY() || b.getY() > (float) clip.getBottom()) continue;
             const auto c1 = G.muted ? m1 : fxC1 (G.type), c2 = G.muted ? m2 : fxC2 (G.type);
             int selCount = 0, selLane = -1;
             for (auto& m : G.m) if (isSel (m.second)) { ++selCount; selLane = m.first; }
@@ -2217,6 +2231,55 @@ private:
             if (whole) { g.setColour (c1.withAlpha (0.35f)); g.drawRoundedRectangle (b.expanded (3.f), rad + 3.f, 3.f); }
             g.setGradientFill (juce::ColourGradient (c1.withAlpha (0.30f), b.getX(), b.getY(), c2.withAlpha (0.20f), b.getX(), b.getBottom(), false));
             g.fillPath (bp);
+
+            for (auto& m : G.m)   // görsel tepki: her track şeridinde, normal efektteki gibi (tekrarlar / yankılar / swell)
+            {
+                const auto trk = tr[(size_t) m.first];
+                const int ly = laneTop (tr, (size_t) m.first), lh = laneHOf (trk, tr.size());
+                const juce::Rectangle<float> sb (b.getX(), (float) ly + 7.f, b.getWidth(), (float) lh - 17.f);   // normal efektin tam yükseklikteki kutusu
+                const float srad = juce::jmin (14.f, sb.getHeight() * 0.5f);
+                for (const auto& e : *trk->getEffects())
+                {
+                    if (e.id != m.second) continue;
+                    const double bpm = effBpm (trk->hostBpm);
+                    const float al = G.muted ? 0.8f : 1.f;
+                    if (e.type == Stutter)
+                    {
+                        const double slice = stutterSlice (e.div, bpm), seg = srcSeconds (e, bpm);
+                        const int reps = stutterReps (e, bpm);
+                        g.setColour (c1.withAlpha (0.38f * al));
+                        for (int k = 0; k < reps; ++k)
+                        {
+                            const double t0 = e.start - (reps - k) * slice;
+                            const float x1 = (float) timeToX (t0), x2 = (float) timeToX (t0 + seg);
+                            g.fillRoundedRectangle (x1, sb.getY(), juce::jmax (2.f, x2 - x1), sb.getHeight(), juce::jmin (6.f, srad));
+                        }
+                    }
+                    else if (e.type == Delay)
+                    {
+                        const double dsec = stutterSlice (e.div, bpm);
+                        const int reps = delayReps (e, bpm);
+                        for (int k = 1; k <= reps; ++k)
+                        {
+                            const float gk = (float) (reps - k + 1) / (float) reps;
+                            const float x1 = (float) timeToX (e.start + k * dsec), x2 = (float) timeToX (e.start + e.length + k * dsec);
+                            const float hh = sb.getHeight() * (0.3f + 0.7f * gk);
+                            g.setColour (c1.withAlpha ((0.14f + 0.28f * gk) * al));
+                            g.fillRoundedRectangle (x1, sb.getCentreY() - hh * 0.5f, juce::jmax (2.f, x2 - x1), hh, juce::jmin (srad, hh * 0.5f));
+                        }
+                    }
+                    else if (e.type == ReverseReverb)   // swell: efektten önce soldan belirerek yükselir
+                    {
+                        const float gx = (float) timeToX (e.start - leadSeconds (e, bpm));
+                        if (gx < b.getX() - 1.f)
+                        {
+                            g.setGradientFill (juce::ColourGradient (c1.withAlpha (0.f), gx, 0.f, c1.withAlpha (0.38f * al), b.getX(), 0.f, false));
+                            g.fillRoundedRectangle (gx, sb.getY(), b.getX() - gx + srad, sb.getHeight(), srad);
+                        }
+                    }
+                    break;
+                }
+            }
 
             if (one)
             {
