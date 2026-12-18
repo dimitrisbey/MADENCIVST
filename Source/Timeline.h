@@ -760,7 +760,7 @@ public:
         }
         else if (e.mods.isMiddleButtonDown())   // orta tuş + sürükle: görünümü kaydır
         {
-            panning = true; panX0 = e.x; panView0 = viewStart;
+            panning = true; panX0 = e.x; panY0 = e.y; panView0 = viewStart; panScroll0 = scrollY;
         }
         else if (e.x >= headerW && e.y >= rulerH)   // boş alanda basılı tut + sürükle: seçim kutusu; sadece tık: atla
         {
@@ -844,6 +844,7 @@ public:
         if (panning)
         {
             viewStart = juce::jmax (0.0, panView0 - (e.x - panX0) / pps);
+            scrollY = panScroll0 - (e.y - panY0); clampScroll (visibleTracks());   // dikey: kanallar arasında gezin
             repaint();
             return;
         }
@@ -1259,7 +1260,7 @@ private:
     using TrackList = std::vector<std::shared_ptr<TrackState>>;
     static constexpr int kMinLane = 56, kMaxLane = 400, kSbW = 12;
     std::map<const TrackState*, int> laneHs;
-    int scrollY = 0, sbY0 = 0, sbS0 = 0, rsY0 = 0, rsH0 = 0;
+    int scrollY = 0, panScroll0 = 0, sbY0 = 0, sbS0 = 0, rsY0 = 0, rsH0 = 0;
     bool sbDrag = false;
     std::shared_ptr<TrackState> rsTrack;
 
