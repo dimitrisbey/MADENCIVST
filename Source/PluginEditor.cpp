@@ -581,7 +581,7 @@ void MadenciEditor::editCard (int ci, const std::function<void (Effect&)>& fn)
     std::shared_ptr<TrackState> t; Effect e;
     if (ci < 0 || ci >= (int) cardMap.size() || ! timeline.getSelected (t, e)) return;
     const int kind = cardMap[(size_t) ci];
-    timeline.modify (t, e.id, [kind, fn] (Effect& f)
+    timeline.modifyKnob (t, e.id, [kind, fn] (Effect& f)
     {
         if (kind < 0) fn (f);   // ana efekt ya da FAN katmanı (FAN alanları ana efektte durur)
         else if (kind < (int) f.subs.size()) fn (f.subs[(size_t) kind]);
@@ -597,7 +597,7 @@ void MadenciEditor::removeCard (int ci)
     {
         std::shared_ptr<TrackState> t; Effect e;
         if (timeline.getSelected (t, e) && kind < (int) e.subs.size())
-            timeline.modify (t, e.id, [kind] (Effect& f) { if (kind < (int) f.subs.size()) f.subs.erase (f.subs.begin() + kind); });
+            timeline.modifyKnob (t, e.id, [kind] (Effect& f) { if (kind < (int) f.subs.size()) f.subs.erase (f.subs.begin() + kind); });
     }
     refreshPanel();
 }
@@ -655,7 +655,9 @@ void MadenciEditor::bindCard (int ci)
 void MadenciEditor::refreshPanel()
 {
     std::shared_ptr<TrackState> t; Effect e;
-    if (! timeline.getSelected (t, e) || timeline.selectionCount() > 1) { shownId = -1; panel.slideOut(); return; }   // çoklu seçimde kartlar kapalı
+    int grpN = 0;
+    const bool grp = timeline.selectedGroup (&grpN) != 0;   // cross track grubu tümüyle seçili: genel kontroller (kart ana efekti gösterir, değişiklik tüm kopyalara gider)
+    if (! timeline.getSelected (t, e) || (timeline.selectionCount() > 1 && ! grp)) { shownId = -1; panel.slideOut(); return; }   // çoklu seçimde kartlar kapalı
 
     // kartlar: ana efekt, (FAN katmanı), EKLE ile eklenenler
     cardMap.clear();
@@ -693,7 +695,7 @@ void MadenciEditor::refreshPanel()
         const auto& fi = fxInfo (x.type);
         const bool showFan = fanCard || x.type == Fan;   // Fan tipi efektin kendi FAN'ı kendi kartında
         c.accent = fanCard ? fanCol : juce::Colour (fi.colour);
-        c.title.setText (fanCard ? juce::String ("FAN") : TR (fi.name) + (kind == -1 ? "   " + t->displayName() : juce::String()), juce::dontSendNotification);
+        c.title.setText (fanCard ? juce::String ("FAN") : TR (fi.name) + (kind == -1 ? "   " + (grp ? TR ("ÇAPRAZ · ") + juce::String (grpN) + " TRACK" : t->displayName()) : juce::String()), juce::dontSendNotification);
         c.close.setVisible (kind != -1);
         c.levelIdx = fanCard ? -1 : fi.n - 1;
         for (int i = 0; i < 3; ++i)

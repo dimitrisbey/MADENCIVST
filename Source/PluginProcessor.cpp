@@ -1107,6 +1107,7 @@ void writeEffect (juce::XmlElement* x, const Effect& e)
     x->setAttribute ("p2", (double) e.p[2]);
     x->setAttribute ("div", e.div);
     x->setAttribute ("mute", e.muted);
+    if (e.xg != 0) x->setAttribute ("xg", e.xg);
     x->setAttribute ("fan", e.fan);
     x->setAttribute ("fdiv", e.fanDiv);
     x->setAttribute ("fdepth", (double) e.fanDepth);
@@ -1175,6 +1176,7 @@ Effect readEffect (const juce::XmlElement& x, int ver)
     e.p[2] = juce::jlimit (fi.p[2].mn, fi.p[2].mx, (float) x.getDoubleAttribute ("p2", e.p[2]));
     e.div = juce::jlimit (0, kNumBasicNotes - 1, x.getIntAttribute ("div", e.div));
     e.muted = x.getBoolAttribute ("mute", false);
+    e.xg = x.getIntAttribute ("xg", 0);
     e.fan = type == Fan || x.getBoolAttribute ("fan", false);
     e.fanDiv = juce::jlimit (0, kNumNotes - 1, x.getIntAttribute ("fdiv", e.fanDiv));
     e.fanDepth = juce::jlimit (0.f, 1.f, (float) x.getDoubleAttribute ("fdepth", e.fanDepth));

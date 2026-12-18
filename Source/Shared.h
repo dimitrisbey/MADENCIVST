@@ -82,6 +82,7 @@ struct Effect
     float fanSmooth = 2.f;              // FAN geçiş süresi (ms): açık <-> kapalı yumuşatma
     float reverb = 0.f;                 // Stutter: tekrarlara reverb (0 = yok, 1 = tam)
     float rvDecay = 0.5f, rvPre = 0.f, rvSize = 0.5f;   // Reverb baloncuğu: DECAY (0..1), PRE-DELAY (ms), SIZE (0..1), bkz. RvSpace
+    int xg = 0;                         // CROSS TRACK: 0 = tek track'te. Aynı xg'li efektler farklı track'lerde birer kopyadır; konum / uzunluk birlikte değişir, çizimde tek saydam kutu olarak görünür
     int parent = 0;                     // yalnızca motor listesinde (flattenFx): alt efektin ana efektinin id'si, 0 = ana efekt
     std::vector<Effect> subs;           // EKLE ile bu efektin üstüne eklenenler (Fan hariç: o 'fan' alanlarında). Konum / uzunluk ana efektten gelir, bkz. flattenFx
 };
@@ -348,6 +349,7 @@ inline std::atomic<juce::uint32> gSilentUntil { 0 };
 inline bool silentNow() { return (juce::int32) (gSilentUntil.load (std::memory_order_relaxed) - juce::Time::getMillisecondCounter()) > 0; }
 
 inline int nextEffectId() { static std::atomic<int> c { 1 }; return c++; }
+inline int newGroupId() { return juce::Random::getSystemRandom().nextInt (juce::Range<int> (1, 0x7fffffff)); }   // cross track grup kimliği (projede saklanır, id gibi sıralı değil)
 
 inline Effect makeEffect (int type, double start)
 {
@@ -373,7 +375,7 @@ struct Presets
     static Presets& get() { static Presets p; return p; }
     void add (const juce::String& name, Effect e)
     {
-        e.id = 0; e.start = 0.0; e.muted = false; e.parent = 0;
+        e.id = 0; e.start = 0.0; e.muted = false; e.parent = 0; e.xg = 0;
         list.push_back ({ name, std::move (e) });
         save();
     }

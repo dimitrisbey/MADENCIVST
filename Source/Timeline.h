@@ -443,6 +443,82 @@ public:
         touch();
     }
 
+    // ---- CROSS TRACK: aynı xg'li efektler (her track'te bir kopya) tek kutu olarak çizilir, konum / uzunluk birlikte değişir
+    struct XGroup { int xg = 0, type = 0, top = 0, bottom = 0; double start = 0.0, length = 0.0; bool muted = false; std::vector<std::pair<int, int>> m; };   // m: (lane, efekt id)
+
+    static std::vector<XGroup> crossGroups (const std::vector<std::shared_ptr<TrackState>>& tr)
+    {
+        std::vector<XGroup> out;
+        for (size_t i = 0; i < tr.size(); ++i)
+            for (const auto& e : *tr[i]->getEffects())
+            {
+                if (e.xg == 0) continue;
+                auto it = std::find_if (out.begin(), out.end(), [&e] (const XGroup& G) { return G.xg == e.xg; });
+                if (it == out.end()) { out.push_back ({ e.xg, e.type, (int) i, (int) i, e.start, e.length, e.muted, {} }); it = out.end() - 1; }
+                it->bottom = (int) i;
+                it->m.push_back ({ (int) i, e.id });
+            }
+        return out;
+    }
+
+    // Efektin kendisi ile (varsa) gruptaki tüm kopyaları aynı işlemle değiştirir. Konum / uzunluk gibi grup düzeyindeki işlemler için
+    void modifyX (const std::shared_ptr<TrackState>& t, int id, const std::function<void (Effect&)>& fn)
+    {
+        int xg = 0;
+        for (const auto& e : *t->getEffects()) if (e.id == id) xg = e.xg;
+        if (xg == 0) { modify (t, id, fn); return; }
+        std::vector<std::pair<std::shared_ptr<TrackState>, int>> all;
+        for (auto& tr : visibleTracks())
+            for (const auto& e : *tr->getEffects())
+                if (e.xg == xg) all.emplace_back (tr, e.id);
+        for (auto& it : all) editEffect (it.first, it.second, fn);
+        touch();
+    }
+
+    // Kontrol kartından gelen değişiklik: grup tümüyle seçiliyse (genel kontroller) hepsine, tek track'in efekti seçiliyse yalnız ona
+    void modifyKnob (const std::shared_ptr<TrackState>& t, int id, const std::function<void (Effect&)>& fn)
+    {
+        if (selectedGroup() != 0) modifyX (t, id, fn); else modify (t, id, fn);
+    }
+
+    // Seçimin tamamı tek bir cross track grubunun tüm kopyalarıysa grubun xg'si (n: kopya sayısı), yoksa 0
+    int selectedGroup (int* n = nullptr)
+    {
+        if (selIds.size() < 2) return 0;
+        int xg = 0, cnt = 0, total = 0;
+        for (auto& t : visibleTracks())
+            for (const auto& e : *t->getEffects())
+                if (isSel (e.id)) { if (e.xg == 0 || (xg != 0 && e.xg != xg)) return 0; xg = e.xg; ++cnt; }
+        if (xg == 0 || cnt != (int) selIds.size()) return 0;
+        for (auto& t : visibleTracks()) for (const auto& e : *t->getEffects()) if (e.xg == xg) ++total;
+        if (total != cnt) return 0;
+        if (n != nullptr) *n = cnt;
+        return xg;
+    }
+
+    int xgOf (int id)
+    {
+        for (auto& t : visibleTracks()) for (const auto& e : *t->getEffects()) if (e.id == id) return e.xg;
+        return 0;
+    }
+
+    void selectGroup (int xg, const std::shared_ptr<TrackState>& t, int id)   // grubun tüm kopyaları seçilir; kontrol kartı (t, id) kopyasını gösterir
+    {
+        selIds.clear();
+        for (auto& tr : visibleTracks()) for (const auto& e : *tr->getEffects()) if (e.xg == xg) selIds.push_back (e.id);
+        selTrack = t; selId = id;
+        if (onSelectionChanged) onSelectionChanged();
+        repaint();
+    }
+
+    void normalizeGroups()   // tek kopyası kalan grup, normal efekte döner
+    {
+        auto tr = visibleTracks();
+        for (const auto& G : crossGroups (tr))
+            if (G.m.size() == 1) editEffect (tr[(size_t) G.m[0].first], G.m[0].second, [] (Effect& f) { f.xg = 0; });
+        touch();
+    }
+
     // Undo / Redo sonrası: silinen efektler seçimden düşer, kontrol kartı ve çizim yenilenir
     void historyApplied()
     {
@@ -488,7 +564,7 @@ public:
             if (v.size() != n) t->setEffects (std::move (v));
         }
         select (nullptr, -1);
-        touch();
+        normalizeGroups();
     }
 
     void selectAll()
@@ -598,6 +674,7 @@ public:
             if (ly + lh > rulerH && ly < getHeight()) drawLane (g, tracks[i], juce::Rectangle<int> (0, ly, getWidth(), lh), (int) i);
             ly += lh;
         }
+        drawCrossGroups (g, tracks);   // normal efektlerin ÜSTÜNE, daha saydam
         if (const int ms = maxScroll (tracks); ms > 0)   // kaydırma çubuğu
         {
             const int vh = getHeight() - rulerH, th = juce::jmax (28, vh * vh / (vh + ms)), ty = rulerH + (int) ((long long) (vh - th) * scrollY / ms);
@@ -662,7 +739,7 @@ public:
         FxHistory::get().beginGesture();   // mouseUp'a kadar (Alt+kopya, taşıma, boyut, fade) tek Undo işlemi
         grabKeyboardFocus();
         auto h = hitTest (e.getPosition());
-        dragMode = 0; panning = false; scrubbing = false; rangeDrag = false; emptyClick = false; marquee = false; mqPending = false; collapseOnUp = false; phDrag = false; dragItems.clear();
+        dragMode = 0; panning = false; scrubbing = false; rangeDrag = false; emptyClick = false; marquee = false; mqPending = false; collapseOnUp = false; phDrag = false; dragItems.clear(); dragHasX = false; crossXg = 0; expandXg = 0;
         const bool addMod = e.mods.isShiftDown() || e.mods.isCtrlDown() || e.mods.isCommandDown();
 
         {
@@ -709,7 +786,7 @@ public:
         }
         if (e.mods.isPopupMenu())
         {
-            if (h.id >= 0 && ! isSel (h.id)) select (h.track, h.id);   // seçili grubun üstüne sağ tık: menü tüm gruba uygulanır
+            if (h.id >= 0 && ! isSel (h.id)) { if (h.xg != 0) selectGroup (h.xg, h.track, h.id); else select (h.track, h.id); }   // seçili grubun üstüne sağ tık: menü tüm gruba uygulanır
             if (h.track != nullptr) showPop (h, e.getPosition(), xToTime (e.x));
             return;
         }
@@ -717,15 +794,29 @@ public:
         {
             if (addMod && ! e.mods.isAltDown())   // Shift / Ctrl + tık: seçime ekle / çıkar
             {
-                toggleSel (h.track, h.id);
+                if (h.xg != 0)   // cross track kutusu: tüm kopyalar birlikte
+                {
+                    const bool on = isSel (h.id);
+                    for (auto& G : crossGroups (visibleTracks()))
+                        if (G.xg == h.xg) for (auto& m : G.m) { const auto it = std::find (selIds.begin(), selIds.end(), m.second); if (on && it != selIds.end()) selIds.erase (it); else if (! on && it == selIds.end()) selIds.push_back (m.second); }
+                    if (! on) { selTrack = h.track; selId = h.id; }
+                    else if (! selIds.empty()) { const auto items = selectedItems(); selTrack = items.back().first; selId = items.back().second; } else { selTrack.reset(); selId = -1; }
+                    if (onSelectionChanged) onSelectionChanged();
+                    repaint();
+                }
+                else toggleSel (h.track, h.id);
                 return;
             }
-            if (! isSel (h.id)) select (h.track, h.id);
+            expandXg = 0;
+            if (h.xg != 0 && ! e.mods.isAltDown()) groupClick (h);
+            else if (! isSel (h.id)) select (h.track, h.id);
             else { selTrack = h.track; selId = h.id; collapseOnUp = ! e.mods.isAltDown() && selIds.size() > 1; }   // grup içinde tık: sürüklemezse tek seçime iner
 
             if (e.mods.isAltDown())   // Alt + sürükle: seçili TÜM efektlerin kopyaları farenin ucunda taşınır, bırakılan yere yerleşir
             {
                 std::vector<int> copies; int primary = -1;
+                const int sgx = selectedGroup();
+                int newX = 0;   // tümüyle seçili grubun kopyası yeni bir grup olur; kısmi seçimde kopyalar normal efekt
                 for (auto& t : visibleTracks())
                 {
                     auto v = *t->getEffects();
@@ -736,6 +827,7 @@ public:
                             Effect f = v[i];
                             const bool prim = f.id == h.id;
                             f.id = nextEffectId();
+                            if (f.xg != 0) { if (f.xg == sgx) { if (newX == 0) newX = newGroupId(); f.xg = newX; } else f.xg = 0; }
                             if (prim) primary = f.id;
                             copies.push_back (f.id);
                             v.push_back (f);
@@ -751,12 +843,16 @@ public:
             }
             dragTrack = h.track; dragId = h.id; dragMode = h.part;
             dragT0 = xToTime (e.x); dragY0 = e.y; fadeCurving = false;
+            crossXg = 0;
+            if (h.part == 7 || h.part == 8)
+                for (const auto& f : *h.track->getEffects()) if (f.id == h.id) { crossTpl = f; crossXg = f.xg; }
             auto fx = h.track->getEffects();
             for (const auto& f : *fx)
                 if (f.id == h.id) { origStart = f.start; origLen = f.length; origFadeC = h.part == 5 ? f.fadeInC : f.fadeOutC; }
             for (auto& it : selectedItems())
                 for (const auto& f : *it.first->getEffects())
-                    if (f.id == it.second) dragItems.push_back ({ it.first, it.second, f.start });
+                    if (f.id == it.second) dragItems.push_back ({ it.first, it.second, f.start, f.xg });
+            dragHasX = std::any_of (dragItems.begin(), dragItems.end(), [] (const DragItem& d) { return d.xg != 0; });
         }
         else if (e.mods.isMiddleButtonDown())   // orta tuş + sürükle: görünümü kaydır
         {
@@ -769,6 +865,66 @@ public:
             mqPending = true; emptyClick = true; mqA = e.getPosition();
         }
         else select (nullptr, -1);
+    }
+
+    struct Hit { std::shared_ptr<TrackState> track; int id = -1, part = 0, xg = 0; };   // xg != 0: cross track kutusuna isabet (track / id: imlecin altındaki track'in kopyası)
+
+    // Cross track kutusuna tık: ilk tık = tüm kopyalar (genel kontroller); sonraki tık = tıklanan track'in kopyası; o kopyaya tekrar tık = genele dön
+    void groupClick (const Hit& h)
+    {
+        const int sg = selectedGroup();
+        if (sg == h.xg) { selTrack = h.track; selId = h.id; collapseOnUp = h.part == 1; }
+        else if (selIds.size() == 1 && isSel (h.id)) { selTrack = h.track; selId = h.id; expandXg = h.part == 1 ? h.xg : 0; }
+        else if (selIds.size() == 1 && xgOf (selId) == h.xg) select (h.track, h.id);
+        else selectGroup (h.xg, h.track, h.id);
+    }
+
+    // Üst / alt kenar sürükleme: efekt, imlecin geldiği track'e kadar kopyalanarak uzar (aynı anda hepsine uygulanır); geri çekince kopyalar silinir
+    void crossResize (int y)
+    {
+        auto tr = visibleTracks();
+        int l = laneIndexAt (tr, y);
+        if (l < 0) l = y < rulerH ? 0 : (int) tr.size() - 1;
+        const auto isMember = [this] (const Effect& f) { return f.id == crossTpl.id || (crossXg != 0 && f.xg == crossXg); };
+        int top = -1, bottom = -1;
+        for (size_t i = 0; i < tr.size(); ++i)
+            for (const auto& f : *tr[i]->getEffects())
+                if (isMember (f)) { if (top < 0) top = (int) i; bottom = (int) i; }
+        if (top < 0) return;
+        int nt = top, nb = bottom;
+        if (dragMode == 8) nb = juce::jmax (top, l); else nt = juce::jmin (bottom, l);
+        if (nt == top && nb == bottom) return;
+        if (crossXg == 0) crossXg = newGroupId();
+
+        for (size_t i = 0; i < tr.size(); ++i)
+        {
+            const bool inside = (int) i >= nt && (int) i <= nb;
+            auto v = *tr[i]->getEffects();
+            bool ch = false, found = false;
+            for (auto it = v.begin(); it != v.end();)
+            {
+                if (! isMember (*it)) { ++it; continue; }
+                if (! inside) { it = v.erase (it); ch = true; continue; }
+                found = true;
+                if (it->xg != crossXg) { it->xg = crossXg; ch = true; }
+                ++it;
+            }
+            if (inside && ! found)
+            {
+                Effect c = crossTpl;
+                renewIds (c);
+                c.xg = crossXg;
+                v.push_back (std::move (c));
+                ch = true;
+            }
+            if (ch) tr[i]->setEffects (std::move (v));
+        }
+        std::shared_ptr<TrackState> st; int sid = -1;
+        for (auto& t : tr)
+            for (const auto& f : *t->getEffects())
+                if (f.xg == crossXg && (sid < 0 || f.id == crossTpl.id)) { st = t; sid = f.id; }
+        if (sid >= 0) selectGroup (crossXg, st, sid);
+        touch();
     }
 
     void mouseDoubleClick (const juce::MouseEvent& e) override
@@ -884,7 +1040,8 @@ public:
             }
             return;
         }
-        if (dragMode == 1)   // dikey sürükleme: seçili efektler (hepsi birlikte, aynı kanal farkıyla) başka vokal kanallarına taşınır
+        if (dragMode == 7 || dragMode == 8) { crossResize (e.y); return; }
+        if (dragMode == 1 && ! dragHasX)   // dikey sürükleme: seçili efektler (hepsi birlikte, aynı kanal farkıyla) başka vokal kanallarına taşınır (cross track kopyaları kanal değiştirmez)
         {
             const int l = laneAt (e.y);
             auto tr = visibleTracks();
@@ -912,14 +1069,17 @@ public:
         const float nc = fadeCurving ? juce::jlimit (-1.f, 1.f, origFadeC + (float) (e.y - dragY0) / 70.f) : origFadeC;
         if (mode == 1)   // yatay: seçili hepsi aynı miktarda kayar
         {
+            const int sg = selectedGroup();
             for (auto& it : dragItems)
             {
                 const double s0 = it.start0;
-                modify (it.track, it.id, [s0, dt] (Effect& f) { f.start = s0 + dt; });
+                const auto mv = [s0, dt] (Effect& f) { f.start = s0 + dt; };
+                if (it.xg != 0 && it.xg != sg) modifyX (it.track, it.id, mv);   // grubun yalnız bir kopyası seçili: hepsi birlikte kayar
+                else modify (it.track, it.id, mv);
             }
             return;
         }
-        modify (dragTrack, dragId, [mode, os, ol, dt, xt, nc] (Effect& f)
+        modifyX (dragTrack, dragId, [mode, os, ol, dt, xt, nc] (Effect& f)
         {
             if (mode == 2) { const double ns = juce::jlimit (0.0, os + ol - 0.05, os + dt); f.start = ns; f.length = os + ol - ns; }
             else if (mode == 3) f.length = ol + dt;
@@ -936,8 +1096,10 @@ public:
         else if (scrubbing) { if (! rulerMoved) seekTo (xToTime (e.x)); }
         else if (mqPending && ! marquee && emptyClick && ! e.mouseWasDraggedSinceMouseDown()) seekTo (xToTime (e.x));   // boş alana tık = atla
         else if (collapseOnUp && dragMode != 0 && ! e.mouseWasDraggedSinceMouseDown()) select (dragTrack, dragId);       // grup içinde sürüklemeden tık: tek seçim
+        else if (expandXg != 0 && dragMode != 0 && dragTrack != nullptr && ! e.mouseWasDraggedSinceMouseDown()) selectGroup (expandXg, dragTrack, dragId);   // tek track'in efekti seçiliyken tekrar tık: genel seçim
         dragMode = 0; panning = false; scrubbing = false; rangeDrag = false; emptyClick = false; dragTrack = nullptr;
-        marquee = false; mqPending = false; collapseOnUp = false; dragItems.clear();
+        marquee = false; mqPending = false; collapseOnUp = false; dragItems.clear(); expandXg = 0; dragHasX = false;
+        if (crossXg != 0) { crossXg = 0; normalizeGroups(); }
         FxHistory::get().endGesture();
         repaint();
     }
@@ -949,7 +1111,7 @@ public:
         const bool grip = e.y < 15 && std::abs ((float) e.x - (float) timeToX (shownTime())) <= 8.f && e.x >= headerW;
         const bool head = e.x < headerW && e.y >= rulerH;
         const bool edge = head && edgeAt (visibleTracks(), e.y) >= 0;
-        setMouseCursor (grip ? juce::MouseCursor::DraggingHandCursor : h.part >= 2 ? juce::MouseCursor::LeftRightResizeCursor
+        setMouseCursor (grip ? juce::MouseCursor::DraggingHandCursor : h.part >= 7 ? juce::MouseCursor::UpDownResizeCursor : h.part >= 2 ? juce::MouseCursor::LeftRightResizeCursor
                         : edge ? juce::MouseCursor::UpDownResizeCursor
                         : head ? (headerHit (e.getPosition()).id >= 0 ? juce::MouseCursor::PointingHandCursor : juce::MouseCursor::DraggingHandCursor)
                         : ruler ? (e.y < rulerH / 2 ? juce::MouseCursor::IBeamCursor : juce::MouseCursor::PointingHandCursor) : juce::MouseCursor::NormalCursor);
@@ -1193,7 +1355,6 @@ private:
     std::unordered_map<const TrackState*, bool> sounding;   // imleç konumunda şu an ses var mı (başlık noktası)
     std::unordered_map<const TrackState*, std::vector<float>> reveal;   // waveform dilimlerinin belirme animasyonu (0..1)
     struct Range { double a = 0.0, b = 0.0; };
-    struct Hit { std::shared_ptr<TrackState> track; int id = -1, part = 0; };
     struct Job { std::vector<Range> q; size_t i = 0; double back = 0.0; juce::uint32 startMs = 0, deadline = 0; bool ran = false; };
 
     std::shared_ptr<TrackState> ownTrack, dragTrack;
@@ -1204,12 +1365,15 @@ private:
     double& pps = ownTrack->ui.pps;
     // çoklu seçim: ana seçim (selTrack / selId, kontrol kartı onu gösterir) + seçili tüm id'ler
     std::vector<int> selIds;
-    struct DragItem { std::shared_ptr<TrackState> track; int id; double start0; };
+    struct DragItem { std::shared_ptr<TrackState> track; int id; double start0; int xg; };
     std::vector<DragItem> dragItems;
     bool marquee = false, mqPending = false, collapseOnUp = false;
     juce::Point<int> mqA, mqB;
     std::vector<int> mqBase;
-    int dragId = -1, dragMode = 0, panX0 = 0, panY0 = 0;   // dragMode: 1 gövde, 2 sol, 3 sağ, 4 track sırası, 5 fade-in, 6 fade-out
+    int dragId = -1, dragMode = 0, panX0 = 0, panY0 = 0;   // dragMode: 1 gövde, 2 sol, 3 sağ, 4 track sırası, 5 fade-in, 6 fade-out, 7 üst kenar, 8 alt kenar (cross track)
+    int crossXg = 0, expandXg = 0;   // crossXg: kenar sürüklemesinde grubun kimliği (0 = henüz tek efekt); expandXg: sürüklemeden tık = tek track seçiminden genel seçime dön
+    bool dragHasX = false;           // sürüklenen seçimde cross track kopyası var: dikey kanal taşıma kapalı
+    Effect crossTpl;                 // kenar sürüklemesi başlarken tutulan efekt: yeni track'lere bunun kopyası eklenir
     bool panning = false, scrubbing = false, emptyClick = false, pendingValid = false, jobOn = false, stopHold = false, holdRefSet = false, aud = false, clkValid = false, rulerMoved = false, phDrag = false;
     double phT = 0.0, panPps0 = 0, rulerAnchor = 0, pendingT = 0.0, pendingSnap = 0.0, dragT0 = 0, origStart = 0, origLen = 0, panView0 = 0;
     double holdT = 0.0, holdRef = 0.0, clock = 0.0, clkOff = 0.0, clkWall = 0.0, clkPt = 0.0, shownT = 0.0, tickWall = 0.0;   // shownT: kare görüntüsü (updateClock'ta tek yerde hesaplanır, paint dahil herkes aynı değeri görür)
@@ -1569,8 +1733,10 @@ private:
             const auto& lay = layoutFor (tracks[li].get(), fx);
             const auto& rowOf = lay.rowOf; const auto& rowsOf = lay.rowsOf;
             for (size_t i = 0; i < fx->size(); ++i)
-                if (bubbleRect ((*fx)[i], ly, lh, rowOf[i], rowsOf[i]).intersects (r)) out.push_back ((*fx)[i].id);
+                if ((*fx)[i].xg == 0 && bubbleRect ((*fx)[i], ly, lh, rowOf[i], rowsOf[i]).intersects (r)) out.push_back ((*fx)[i].id);
         }
+        for (const auto& G : crossGroups (tracks))
+            if (groupRect (tracks, G).intersects (r)) for (auto& m : G.m) out.push_back (m.second);
         return out;
     }
 
@@ -1589,8 +1755,8 @@ private:
     {
         rowOf.assign (v.size(), 0);
         rowsOf.assign (v.size(), 1);
-        std::vector<size_t> idx (v.size());
-        for (size_t i = 0; i < idx.size(); ++i) idx[i] = i;
+        std::vector<size_t> idx;
+        for (size_t i = 0; i < v.size(); ++i) if (v[i].xg == 0) idx.push_back (i);   // cross track kopyaları satır düzenine girmez: ayrı, saydam kutu olarak çizilir
         std::stable_sort (idx.begin(), idx.end(), [&] (size_t a, size_t b) { return v[a].start < v[b].start; });
 
         std::vector<double> rowEnd;
@@ -1623,7 +1789,53 @@ private:
         return { x1, (float) laneY + 7.f + rh * (float) row, juce::jmax (4.f, x2 - x1), rh - 3.f };
     }
 
+    juce::Rectangle<float> groupRect (const TrackList& tr, const XGroup& G) const
+    {
+        const float x1 = (float) timeToX (G.start), x2 = (float) timeToX (G.start + G.length);
+        const float y1 = (float) laneTop (tr, (size_t) G.top) + 3.f;
+        const float y2 = (float) (laneTop (tr, (size_t) G.bottom) + laneHOf (tr[(size_t) G.bottom], tr.size())) - 3.f;
+        return { x1, y1, juce::jmax (4.f, x2 - x1), juce::jmax (8.f, y2 - y1) };
+    }
+
+    // Cross track kutusu: edgesOnly = sadece kenar tutamakları (sol / sağ / üst / alt), değilse gövde de
+    bool hitGroup (juce::Point<int> p, const TrackList& tr, Hit& h, bool edgesOnly)
+    {
+        const auto pf = p.toFloat();
+        const auto gs = crossGroups (tr);
+        for (int gi = (int) gs.size() - 1; gi >= 0; --gi)
+        {
+            const auto& G = gs[(size_t) gi];
+            const auto b = groupRect (tr, G);
+            if (! b.contains (pf)) continue;
+            int part = 1;
+            if (p.x <= b.getX() + 7) part = 2;
+            else if (p.x >= b.getRight() - 7) part = 3;
+            else if (b.getWidth() >= 24.f && p.y <= b.getY() + 6) part = 7;
+            else if (b.getWidth() >= 24.f && p.y >= b.getBottom() - 6) part = 8;
+            if (edgesOnly && part == 1) continue;
+            const int lane = laneIndexAt (tr, p.y);
+            auto best = G.m.front();
+            for (auto& m : G.m) if (std::abs (m.first - lane) < std::abs (best.first - lane)) best = m;   // imlecin altındaki track'in kopyası
+            h.track = tr[(size_t) best.first]; h.id = best.second; h.part = part; h.xg = G.xg;
+            return true;
+        }
+        return false;
+    }
+
     Hit hitTest (juce::Point<int> p)
+    {
+        auto tr = visibleTracks();
+        const bool inArea = p.x >= headerW && p.y >= rulerH;
+        Hit g;
+        if (inArea && hitGroup (p, tr, g, true)) return g;   // cross track kenar tutamakları normal efektlerden önce
+        auto h = hitLane (p);
+        if (h.id >= 0 || ! inArea) return h;
+        Hit gb;
+        if (hitGroup (p, tr, gb, false)) return gb;          // gövde: altındaki normal efekt yoksa
+        return h;
+    }
+
+    Hit hitLane (juce::Point<int> p)
     {
         Hit h;
         auto tracks = visibleTracks();
@@ -1640,6 +1852,7 @@ private:
         for (int i = (int) fx->size() - 1; i >= 0; --i)
         {
             const auto& e = (*fx)[(size_t) i];
+            if (e.xg != 0) continue;
             const auto r = bubbleRect (e, ly, lh, rowOf[(size_t) i], rowsOf[(size_t) i]);
             const bool canFade = r.getWidth() >= 30.f && r.getHeight() >= 18.f;
             if (canFade && pf.getDistanceFrom ({ r.getX() + (float) (e.fadeIn * pps), r.getY() }) <= 9.f) { h.id = e.id; h.part = 5; break; }
@@ -1649,6 +1862,8 @@ private:
                 h.id = e.id; h.part = 1;
                 if (p.x <= r.getX() + 7) h.part = 2;
                 else if (p.x >= r.getRight() - 7) h.part = 3;
+                else if (r.getWidth() >= 24.f && pf.y <= r.getY() + 5.f) h.part = 7;    // üst kenar: yukarıdaki track'lere uzat (cross track)
+                else if (r.getWidth() >= 24.f && pf.y >= r.getBottom() - 6.f) h.part = 8;   // alt kenar: aşağıdaki track'lere uzat
                 break;
             }
         }
@@ -1778,7 +1993,7 @@ private:
         });
     }
 
-    static void renewIds (Effect& e) { e.id = nextEffectId(); for (auto& s : e.subs) s.id = nextEffectId(); }
+    static void renewIds (Effect& e) { e.id = nextEffectId(); e.xg = 0; for (auto& s : e.subs) s.id = nextEffectId(); }
 
     void showPop (const Hit& h, juce::Point<int> p, double t)
     {
@@ -1978,6 +2193,78 @@ private:
         return true;
     }
 
+    // Cross track kutuları: tüm lane'ler çizildikten sonra, normal efektlerden daha saydam ve kesikli çerçeveli, birden çok track'i kaplar
+    void drawCrossGroups (juce::Graphics& g, const TrackList& tr)
+    {
+        const auto clip = g.getClipBounds();
+        const auto groups = crossGroups (tr);
+        if (groups.empty()) return;
+        juce::Graphics::ScopedSaveState ss (g);
+        g.reduceClipRegion (headerW, rulerH, getWidth() - headerW, getHeight() - rulerH);
+        const juce::Colour m1 (0xff7c7c82), m2 (0xff4a4a4f);
+        for (const auto& G : groups)
+        {
+            const auto b = groupRect (tr, G);
+            if (! b.getSmallestIntegerContainer().expanded (6).intersects (clip)) continue;
+            const auto c1 = G.muted ? m1 : fxC1 (G.type), c2 = G.muted ? m2 : fxC2 (G.type);
+            int selCount = 0, selLane = -1;
+            for (auto& m : G.m) if (isSel (m.second)) { ++selCount; selLane = m.first; }
+            const bool whole = selCount > 0 && selCount == (int) G.m.size();             // genel seçim: tüm kutu
+            const bool one = selCount == 1 && G.m.size() > 1;                            // tek track'in efekti seçili: o şerit parlar
+            const float rad = juce::jmin (12.f, b.getHeight() * 0.5f);
+            juce::Path bp; bp.addRoundedRectangle (b, rad);
+
+            if (whole) { g.setColour (c1.withAlpha (0.35f)); g.drawRoundedRectangle (b.expanded (3.f), rad + 3.f, 3.f); }
+            g.setGradientFill (juce::ColourGradient (c1.withAlpha (0.30f), b.getX(), b.getY(), c2.withAlpha (0.20f), b.getX(), b.getBottom(), false));
+            g.fillPath (bp);
+
+            if (one)
+            {
+                juce::Graphics::ScopedSaveState cs (g);
+                g.reduceClipRegion (bp, {});
+                const int ly = laneTop (tr, (size_t) selLane), lh = laneHOf (tr[(size_t) selLane], tr.size());
+                const float y1 = juce::jmax (b.getY(), (float) ly), y2 = juce::jmin (b.getBottom(), (float) (ly + lh));
+                g.setColour (juce::Colours::white.withAlpha (0.16f));
+                g.fillRect (b.getX(), y1, b.getWidth(), y2 - y1);
+                g.setColour (juce::Colours::white.withAlpha (0.85f));
+                g.drawRect (b.getX() + 0.5f, y1 + 0.5f, b.getWidth() - 1.f, y2 - y1 - 1.f, 1.5f);
+            }
+
+            g.setColour (juce::Colours::white.withAlpha (0.18f));   // track sınırları
+            for (int k = G.top + 1; k <= G.bottom; ++k)
+                g.fillRect (b.getX() + 6.f, (float) laneTop (tr, (size_t) k) - 0.5f, juce::jmax (0.f, b.getWidth() - 12.f), 1.f);
+
+            for (auto& m : G.m)   // her track'in şeridinde yarı saydam ikon
+            {
+                const int lh = laneHOf (tr[(size_t) m.first], tr.size());
+                const float isz = juce::jmin (26.f, (float) lh * 0.34f);
+                if (isz < 10.f || b.getWidth() < isz + 14.f) continue;
+                const float cy = (float) laneTop (tr, (size_t) m.first) + (float) lh * 0.5f;
+                const auto& ip = fxPath (G.type);
+                g.setColour (juce::Colours::white.withAlpha (G.muted ? 0.26f : 0.45f));
+                g.fillPath (ip, ip.getTransformToScaleToFit (juce::Rectangle<float> (isz, isz).withCentre ({ b.getCentreX(), cy }), true));
+            }
+
+            juce::Path dashed;
+            const float dl[] = { 7.f, 4.f };
+            juce::PathStrokeType (whole || one ? 1.8f : 1.4f).createDashedStroke (dashed, bp, dl, 2);
+            g.setColour (whole || one ? juce::Colours::white.withAlpha (0.95f) : c1.brighter (0.25f).withAlpha (0.85f));
+            g.fillPath (dashed);
+
+            if (whole || one)   // tutamaçlar: sol / sağ = süre, üst / alt = kaç track'e uygulanacağı
+            {
+                g.setColour (juce::Colours::white.withAlpha (0.9f));
+                g.fillRoundedRectangle (b.getX() + 4.f, b.getCentreY() - 8.f, 2.5f, 16.f, 1.2f);
+                g.fillRoundedRectangle (b.getRight() - 6.5f, b.getCentreY() - 8.f, 2.5f, 16.f, 1.2f);
+                if (b.getWidth() >= 40.f)
+                {
+                    g.fillRoundedRectangle (b.getCentreX() - 8.f, b.getY() + 2.5f, 16.f, 2.5f, 1.2f);
+                    g.fillRoundedRectangle (b.getCentreX() - 8.f, b.getBottom() - 5.f, 16.f, 2.5f, 1.2f);
+                }
+            }
+        }
+    }
+
     void drawLane (juce::Graphics& g, const std::shared_ptr<TrackState>& tr, juce::Rectangle<int> r, int index)
     {
         const auto clip = g.getClipBounds();
@@ -2073,6 +2360,7 @@ private:
         for (size_t i = 0; i < fx->size(); ++i)
         {
             const auto& e = (*fx)[i];
+            if (e.xg != 0) continue;   // cross track kopyası: drawCrossGroups çizer
             const auto c1 = e.muted ? m1 : fxC1 (e.type), c2 = e.muted ? m2 : fxC2 (e.type);
             const auto b = bubbleRect (e, r.getY(), r.getHeight(), rowOf[i], rowsOf[i]);
             {   // viewport culling: stutter dilimleri sola, delay yankıları sağa taşar; swell solda başlar
@@ -2208,6 +2496,11 @@ private:
                 g.setColour (juce::Colours::white.withAlpha (0.9f));
                 g.fillRoundedRectangle (b.getX() + 4.f, b.getCentreY() - 8.f, 2.5f, 16.f, 1.2f);
                 g.fillRoundedRectangle (b.getRight() - 6.5f, b.getCentreY() - 8.f, 2.5f, 16.f, 1.2f);
+                if (b.getWidth() >= 40.f)   // üst / alt tutamaç: sürükle = yukarıdaki / aşağıdaki track'lere de uygula (cross track)
+                {
+                    g.fillRoundedRectangle (b.getCentreX() - 8.f, b.getY() + 2.5f, 16.f, 2.5f, 1.2f);
+                    g.fillRoundedRectangle (b.getCentreX() - 8.f, b.getBottom() - 5.f, 16.f, 2.5f, 1.2f);
+                }
             }
         }
     }
