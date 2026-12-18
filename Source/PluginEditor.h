@@ -384,7 +384,9 @@ public:
     bool keyPressed (const juce::KeyPress&) override;   // timeline dışında (düğme, panel, boş alan) odak olsa da Boşluk transport'u çalıştırır
 
     bool stepHistory (bool redo);
-    void toggleFullscreen();                             // tam ekran: host penceresini monitörün tamamına alır / eski boyutuna döndürür
+    void toggleFullscreen() { setFullscreen (! fullscreen, fsPartial); }
+    void setFullscreen (bool on, bool partial);          // partial: görev çubuğu ve başlık çubuğu açık, normal uygulama gibi çalışma alanını kaplar
+    //                           // tam ekran: host penceresini monitörün tamamına alır / eski boyutuna döndürür
     bool isFullscreen() const { return fullscreen; }                        // Undo / Redo; yapılacak bir şey yoksa false (tuş DAW'a kalır)
 
    #if JUCE_WINDOWS
@@ -405,7 +407,7 @@ private:
     ColourBtn colourBtn;
     int lastColourOn = 1;       // sol tıkla açılınca dönülecek mod
     IconButton prevBtn, playBtn, loopBtn, undoBtn, redoBtn, fullBtn;
-    bool fullscreen = false;
+    bool fullscreen = false, fsPartial = false;   // fsPartial: son seçilen mod (F11 / F bunu kullanır)
     int savedW = 0, savedH = 0;
     std::unique_ptr<juce::TopLevelWindow> fsWin;       // FL Studio: editör host'un child penceresinden çıkıp bu çerçevesiz pencerede tam ekran olur
     juce::Component::SafePointer<juce::Component> fsHome;   // editörün çıkarıldığı host sarmalayıcısı (geri koymak için)

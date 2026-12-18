@@ -297,8 +297,18 @@ MadenciEditor::MadenciEditor (MadenciProcessor& p)
     undoBtn.onClick = [this] { stepHistory (false); };
     redoBtn.onClick = [this] { stepHistory (true); };
     fullBtn.icon = Icon::fullscreen (false);
-    fullBtn.setTooltip (TR ("Tam ekran (F11 / F). Çıkış: Esc"));
+    fullBtn.setTooltip (TR ("Tam ekran (F11 / F). Çıkış: Esc. Sağ tık: Tam / Kısmi"));
     fullBtn.onClick = [this] { toggleFullscreen(); };
+    fullBtn.onRight = [this, safeThis = juce::Component::SafePointer<MadenciEditor> (this)]
+    {
+        juce::PopupMenu m;
+        m.addItem (1, TR ("Tam"), true, fullscreen && ! fsPartial);
+        m.addItem (2, TR ("Kısmi"), true, fullscreen && fsPartial);
+        m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&fullBtn), [safeThis] (int r)
+        {
+            if (safeThis != nullptr && r > 0) safeThis->setFullscreen (true, r == 2);
+        });
+    };
     for (auto* b : { &prevBtn, &playBtn, &loopBtn, &undoBtn, &redoBtn, &fullBtn }) addAndMakeVisible (b);
 
     // Boşluk her zaman transport'a gitsin: düğmeler odağı (ve Boşluk'la "tıklanmayı") kapmasın, odak editörde / timeline'da kalsın
@@ -382,14 +392,17 @@ bool MadenciEditor::keyPressed (const juce::KeyPress& k)
     return false;
 }
 
-void MadenciEditor::toggleFullscreen()
+void MadenciEditor::setFullscreen (bool on, bool partial)
 {
+    if (fullscreen && on && partial != fsPartial) setFullscreen (false, fsPartial);   // mod değişimi: önce çık
+    if (on == fullscreen) return;
     const auto& ds = juce::Desktop::getInstance().getDisplays();
     const auto* d = ds.getDisplayForRect (getScreenBounds());
     if (d == nullptr) d = ds.getPrimaryDisplay();
     if (d == nullptr) return;
 
-    const bool go = ! fullscreen;
+    const bool go = on;
+    if (go) fsPartial = partial;
     if (go) { savedW = getWidth(); savedH = getHeight(); }
     fullscreen = go;
     fullBtn.icon = Icon::fullscreen (go);
@@ -398,14 +411,29 @@ void MadenciEditor::toggleFullscreen()
 
     // FL Studio eklentiyi ana penceresine child olarak gömer: o pencereyi büyütmek sağa / aşağı taşar, Browser üstte kalır.
     // Orada editörü host'tan çıkarıp kendi çerçevesiz üst pencerenin içine alıyoruz (host'a boyut isteği de gitmez).
-    if (go ? juce::PluginHostType().isFruityLoops() : fsWin != nullptr)
+    if (go ? (partial || juce::PluginHostType().isFruityLoops()) : fsWin != nullptr)
     {
         if (go)
         {
-            struct Win : juce::TopLevelWindow { Win() : TopLevelWindow ("MADENCI", false) { addToDesktop (0); } };
-            fsWin = std::make_unique<Win>();
+            // Kısmi: başlık çubuklu normal pencere (görev çubuğu açık kalır), çalışma alanına oturur. Tam: çerçevesiz, monitörün tamamı.
+            struct Win : juce::TopLevelWindow
+            {
+                std::function<void()> onClose;
+                explicit Win (bool part) : TopLevelWindow ("MADENCI", false)
+                {
+                    addToDesktop (part ? juce::ComponentPeer::windowAppearsOnTaskbar | juce::ComponentPeer::windowHasTitleBar | juce::ComponentPeer::windowHasCloseButton : 0);
+                }
+                void userTriedToCloseWindow() override { if (onClose) onClose(); }
+            };
+            auto w = std::make_unique<Win> (partial);
+            w->onClose = [safe = juce::Component::SafePointer<MadenciEditor> (this)]
+            {
+                juce::MessageManager::callAsync ([safe] { if (safe != nullptr) safe->setFullscreen (false, safe->fsPartial); });
+            };
+            fsWin = std::move (w);
             fsHome = getParentComponent();
-            fsWin->setBounds (d->totalArea);
+            fsWin->setBounds (partial ? d->userArea : d->totalArea);
+            if (partial) if (auto* p = fsWin->getPeer()) fsWin->setBounds (p->getFrameSize().subtractedFrom (d->userArea));   // başlık çubuğu dışarıda kalsın
             fsWin->addAndMakeVisible (this);
             setBounds (fsWin->getLocalBounds());
             fsWin->setVisible (true);
@@ -945,6 +973,7 @@ bool MadenciEditor::wantsFullscreenKey (int vk) const
 // Hem açarken hem 150 ms sonra çağrılır; host kendi boyutlandırmasıyla araya girse bile sonuç aynı kalır.
 void MadenciEditor::applyNativeFullscreen()
 {
+    if (fsWin != nullptr) return;   // gecikmeli çağrı, mod değişiminde overlay'e geçtikten sonra host penceresine dokunmasın
     auto* peer = getPeer();
     HWND root = nullptr;
     if (peer != nullptr)

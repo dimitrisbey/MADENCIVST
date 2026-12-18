@@ -292,7 +292,9 @@ struct IconButton : juce::Button
 {
     juce::Path icon;
     bool accentFill = false;   // Play: vurgu renginde dolu daire
+    std::function<void()> onRight;   // sağ tık (varsa tıklama yerine bu çalışır)
     IconButton() : juce::Button ({}) {}
+    void mouseDown (const juce::MouseEvent& e) override { if (e.mods.isPopupMenu() && onRight) onRight(); else juce::Button::mouseDown (e); }
     void paintButton (juce::Graphics& g, bool over, bool down) override
     {
         auto r = getLocalBounds().toFloat().reduced (1.f);
