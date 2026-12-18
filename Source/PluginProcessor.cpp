@@ -897,7 +897,9 @@ void MadenciProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
                 if ((S->run.cnt++ & 31u) == 0)
                     S->run.update (! au ? e.eq : eqAt (e.eq, e.eqa, juce::jlimit (0.0, 1.0, ((double) tin - m.a) * m.invLen)), sr);
                 const float x0 = s[0], x1 = s[1];
-                S->run.process (s);   // filtre pencere boyunca hep çalışır (ısınır); karışım kenarlarda 0'dan 1'e / 1'den 0'a kayar
+                S->run.process (s);
+                if (! (std::abs (s[0]) < 1.0e4f) || ! (std::abs (s[1]) < 1.0e4f)) { S->run.reset(); s[0] = x0; s[1] = x1; return; }   // NaN / patlama: filtreyi sıfırla, sesi bozma
+                // filtre pencere boyunca hep çalışır (ısınır); karışım kenarlarda 0'dan 1'e / 1'den 0'a kayar
                 const juce::int64 d = juce::jmin (tin - wa, wb - tin);
                 if (d < eqRamp) { const float g = (float) juce::jmax<juce::int64> (0, d) / (float) eqRamp; s[0] = x0 + g * (s[0] - x0); s[1] = x1 + g * (s[1] - x1); }
                 if (tap) specTap().push (s, sr);

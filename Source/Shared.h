@@ -3,6 +3,7 @@
 #include <juce_audio_devices/juce_audio_devices.h>
 #include <algorithm>
 #include <atomic>
+#include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <functional>
@@ -84,7 +85,7 @@ struct EqCoef { double b0 = 1.0, b1 = 0.0, b2 = 0.0, a1 = 0.0, a2 = 0.0; };
 inline EqCoef eqDesign (const EqBand& b, double sr)   // RBJ biquad; kapalı bant = geçirgen
 {
     EqCoef c;
-    if (! b.on) return c;
+    if (! b.on || ! std::isfinite (b.f) || ! std::isfinite (b.g) || ! std::isfinite (b.q)) return c;   // bozuk değer filtreyi NaN'a sürüklemesin
     const double w = juce::MathConstants<double>::twoPi * juce::jlimit (10.0, sr * 0.45, (double) b.f) / sr, cs = std::cos (w), sn = std::sin (w);
     const double q = juce::jlimit (0.1, 24.0, (double) b.q), al = sn / (2.0 * q), A = std::pow (10.0, (double) b.g / 40.0), be = 2.0 * std::sqrt (A) * al;
     double n0 = 1, n1 = 0, n2 = 0, d0 = 1, d1 = 0, d2 = 0;
@@ -121,7 +122,7 @@ inline EqState eqAt (const EqState& base, const std::vector<EqKey>& k, double u)
     for (int i = 0; i < kEqN; ++i)
     {
         const auto &a = A.s.b[i], &b = B.s.b[i];
-        if (a.on && b.on && a.type == b.type) { o.b[i].f = a.f * std::pow (b.f / a.f, t); o.b[i].g = a.g + (b.g - a.g) * t; o.b[i].q = a.q + (b.q - a.q) * t; }
+        if (a.on && b.on && a.type == b.type) { o.b[i].f = juce::jmax (1.f, a.f) * std::pow (juce::jmax (1.f, b.f) / juce::jmax (1.f, a.f), t); o.b[i].g = a.g + (b.g - a.g) * t; o.b[i].q = a.q + (b.q - a.q) * t; }
         else if (t >= 0.5f) o.b[i] = b;
     }
     return o;
