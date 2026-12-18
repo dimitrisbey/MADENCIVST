@@ -360,6 +360,7 @@ MadenciEditor::MadenciEditor (MadenciProcessor& p)
 
 MadenciEditor::~MadenciEditor()
 {
+    fsWin.reset();   // editör hâlâ içindeyse Component yıkıcısı çocuğu çıkarır; host sarmalayıcısı kendi editörünü siler
     if (fullscreen) { fullscreen = false; applyNativeFullscreen(); }   // host penceresi çerçevesiyle geri verilsin
     spaceHookRemove (*this); stopTimer(); setLookAndFeel (nullptr);
 }
@@ -394,6 +395,31 @@ void MadenciEditor::toggleFullscreen()
     fullBtn.icon = Icon::fullscreen (go);
     fullBtn.setToggleState (go, juce::dontSendNotification);
     fullBtn.repaint();
+
+    // FL Studio eklentiyi ana penceresine child olarak gömer: o pencereyi büyütmek sağa / aşağı taşar, Browser üstte kalır.
+    // Orada editörü host'tan çıkarıp kendi çerçevesiz üst pencerenin içine alıyoruz (host'a boyut isteği de gitmez).
+    if (go ? juce::PluginHostType().isFruityLoops() : fsWin != nullptr)
+    {
+        if (go)
+        {
+            struct Win : juce::TopLevelWindow { Win() : TopLevelWindow ("MADENCI", false) { addToDesktop (0); } };
+            fsWin = std::make_unique<Win>();
+            fsHome = getParentComponent();
+            fsWin->setBounds (d->totalArea);
+            fsWin->addAndMakeVisible (this);
+            setBounds (fsWin->getLocalBounds());
+            fsWin->setVisible (true);
+            fsWin->toFront (true);
+            grabKeyboardFocus();
+        }
+        else
+        {
+            setBounds (0, 0, savedW, savedH);   // host sarmalayıcısına dönmeden önce: eski boyuta dönünce host'a gereksiz boyut isteği gitmesin
+            if (fsHome != nullptr) fsHome->addAndMakeVisible (this);
+            fsWin.reset();
+        }
+        return;
+    }
 
     applyNativeFullscreen();   // önce pencere (çerçeve + konum), sonra içerik boyutu; host bazen boyutu kendi ayarlar, o yüzden bir kez daha
     if (go) { const auto a = d->totalArea; setSize (a.getWidth(), a.getHeight()); }
@@ -757,6 +783,7 @@ void MadenciEditor::syncValues()
 
 void MadenciEditor::timerCallback()
 {
+    if (fsWin != nullptr && getBounds() != fsWin->getLocalBounds()) setBounds (fsWin->getLocalBounds());   // host sarmalayıcısı boyut değiştirirse editör tam ekranda kalsın
     auto& hist = FxHistory::get();
     hist.flushStale();
     if (hist.revision() != seenRev) { seenRev = hist.revision(); timeline.historyApplied(); }   // başka bir instance'ın penceresinden yapılan undo / redo

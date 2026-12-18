@@ -407,6 +407,8 @@ private:
     IconButton prevBtn, playBtn, loopBtn, undoBtn, redoBtn, fullBtn;
     bool fullscreen = false;
     int savedW = 0, savedH = 0;
+    std::unique_ptr<juce::TopLevelWindow> fsWin;       // FL Studio: editör host'un child penceresinden çıkıp bu çerçevesiz pencerede tam ekran olur
+    juce::Component::SafePointer<juce::Component> fsHome;   // editörün çıkarıldığı host sarmalayıcısı (geri koymak için)
     void applyNativeFullscreen();   // Windows: host penceresinin çerçevesini kaldırıp monitöre oturtur / geri verir (tekrar çağrılması zararsız)
    #if JUCE_WINDOWS
     void* rootWnd = nullptr;
