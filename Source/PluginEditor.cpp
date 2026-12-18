@@ -108,6 +108,7 @@ struct AutoEditor : juce::Component, private juce::Timer
 
     // alt sınıf (EqEditor) kancaları: eksen zaman mı, başlık ipucu, çizim alanı içeriği, fare olayları
     virtual void tick() {}
+    virtual bool plainHeader() const { return false; }   // true: alt sınıf başlığın solunu kendi kontrolleriyle doldurur (nokta + başlık yazısı çizilmez)
     virtual bool timeAxis() const { return true; }
     virtual juce::String hint() const { return TR ("Çiz · çift tık = sıfırla"); }
     virtual void plotDown (const juce::MouseEvent& e) { FxHistory::get().beginGesture(); last = -1; draw (e.position, e.mods.isShiftDown()); showBubble (e.position); }   // çizim = tek Undo işlemi
@@ -218,13 +219,16 @@ struct AutoEditor : juce::Component, private juce::Timer
           g.strokePath (ch, stroke (1.6f)); }
 
         // başlık: FxCard'daki gibi renkli nokta + ince ayırıcı
-        g.setColour (col.withAlpha (0.28f));
-        g.fillEllipse (14.f, 7.f, 14.f, 14.f);
-        g.setColour (col);
-        g.fillEllipse (17.f, 10.f, 8.f, 8.f);
-        g.setColour (Pal::text);
-        g.setFont (uiFont (14.f, true).withExtraKerningFactor (0.04f));
-        g.drawText (title, 36, 3, 170, 22, juce::Justification::centredLeft, false);
+        if (! plainHeader())
+        {
+            g.setColour (col.withAlpha (0.28f));
+            g.fillEllipse (14.f, 7.f, 14.f, 14.f);
+            g.setColour (col);
+            g.fillEllipse (17.f, 10.f, 8.f, 8.f);
+            g.setColour (Pal::text);
+            g.setFont (uiFont (14.f, true).withExtraKerningFactor (0.04f));
+            g.drawText (title, 36, 3, 170, 22, juce::Justification::centredLeft, false);
+        }
         g.setColour (Pal::dim);
         g.setFont (uiFont (10.5f));
         g.drawText (hint(), getLocalBounds().withTrimmedRight (14).withHeight (kHdr - 2), juce::Justification::centredRight, false);
@@ -543,15 +547,84 @@ void MadenciEditor::showToast (const juce::String& m)
 }
 
 // EQ penceresi: otomasyon penceresiyle aynı çerçeve (başlık, çentikle büyüt / küçült, çukur çizim alanı). X = frekans (20 Hz .. 20 kHz, logaritmik), Y = kazanç (±18 dB).
-// Sol tık (sabit EQ): bantlar efektin EQ'sunu değiştirir. Sağ tık (live): çalarken bantları hareket ettir, hareket efektin penceresine kaydedilir (EQ otomasyonu);
+// Sol üstte mod: Off = bantlar efektin sabit EQ'sunu değiştirir (otomasyon duyulmaz). Write = çalarken bantları hareket ettir, hareket efektin penceresine kaydedilir (EQ otomasyonu). Read = otomasyon çalınır, bantlar izlenir (düzenlenmez);
 // altta zaman şeridi: anahtar kareler (elmaslar), oynatma konumu, sürükle = konuma git, çift tık = otomasyonu sil.
 // Pro-Q gibi: çift tık = bant ekle / sil, sürükle = frekans + kazanç (Shift = ince), tekerlek = Q, sağ tık (bant) = tür / sil.
+// EQ otomasyon modu: Off (anahtarlar duyulmaz) / Write (çalarken kaydeder) / Read (anahtarları çalar)
+struct ModeBar : juce::Component
+{
+    int sel = 0;
+    juce::Colour col;
+    std::function<void (int)> onPick;
+    ModeBar() { setMouseCursor (juce::MouseCursor::PointingHandCursor); }
+    int segAt (float x) const { return juce::jlimit (0, 2, (int) (x / ((float) getWidth() / 3.f))); }
+    void paint (juce::Graphics& g) override
+    {
+        const auto r = getLocalBounds().toFloat();
+        g.setColour (juce::Colours::black.withAlpha (0.30f)); g.fillRoundedRectangle (r, 8.f);
+        g.setColour (juce::Colours::white.withAlpha (0.07f)); g.drawRoundedRectangle (r.reduced (0.5f), 8.f, 1.f);
+        static const char* const names[] = { "Off", "Write", "Read" };
+        const float w = r.getWidth() / 3.f;
+        const auto hot = getMouseXYRelative();
+        for (int i = 0; i < 3; ++i)
+        {
+            const auto seg = juce::Rectangle<float> (r.getX() + w * (float) i, r.getY(), w, r.getHeight()).reduced (2.f);
+            const bool on = i == sel, over = isMouseOver() && segAt ((float) hot.x) == i;
+            if (on) { g.setColour (i == 1 ? juce::Colour (0xffff5a52) : i == 2 ? col : juce::Colours::white.withAlpha (0.22f)); g.fillRoundedRectangle (seg, 6.f); }
+            else if (over) { g.setColour (juce::Colours::white.withAlpha (0.08f)); g.fillRoundedRectangle (seg, 6.f); }
+            g.setColour (on ? (i == 0 ? Pal::text : Pal::bg) : over ? Pal::text : Pal::dim);
+            g.setFont (uiFont (11.f, true));
+            g.drawText (names[i], seg.toNearestInt(), juce::Justification::centred, false);
+        }
+    }
+    void mouseMove (const juce::MouseEvent&) override { repaint(); }
+    void mouseExit (const juce::MouseEvent&) override { repaint(); }
+    void mouseUp (const juce::MouseEvent& e) override
+    {
+        if (! e.mouseWasClicked() || e.mods.isPopupMenu()) return;
+        const int i = segAt (e.position.x);
+        if (i != sel && onPick) onPick (i);
+    }
+};
+
+// Yerinde radix-2 FFT (spektrum için)
+static void specFft (float* re, float* im, int n)
+{
+    for (int i = 1, j = 0; i < n; ++i)
+    {
+        int bit = n >> 1;
+        for (; j & bit; bit >>= 1) j ^= bit;
+        j ^= bit;
+        if (i < j) { std::swap (re[i], re[j]); std::swap (im[i], im[j]); }
+    }
+    for (int len = 2; len <= n; len <<= 1)
+    {
+        const float a = -juce::MathConstants<float>::twoPi / (float) len, wr = std::cos (a), wi = std::sin (a);
+        for (int i = 0; i < n; i += len)
+        {
+            float cr = 1.f, ci = 0.f;
+            for (int k = 0; k < len / 2; ++k)
+            {
+                const int u = i + k, v = i + k + len / 2;
+                const float tr = re[v] * cr - im[v] * ci, ti = re[v] * ci + im[v] * cr;
+                re[v] = re[u] - tr; im[v] = im[u] - ti; re[u] += tr; im[u] += ti;
+                const float nr = cr * wr - ci * wi; ci = cr * wi + ci * wr; cr = nr;
+            }
+        }
+    }
+}
+
 struct EqEditor : AutoEditor
 {
     static constexpr float kF0 = 20.f, kF1 = 20000.f, kRng = 18.f;
     static constexpr int kStrip = 18;
     static constexpr double kUiSr = 48000.0;
-    bool live;
+    int mode = 0;                   // 0 Off, 1 Write, 2 Read (Effect::eqMode)
+    bool live = false;              // mode != Off: zaman şeridi görünür, bantlar çalma konumunu izler
+    ModeBar bar;
+    static constexpr int kSpecN = 4096, kCols = 240;   // FFT boyutu / log frekans sütunu sayısı
+    float spec[kCols];                                 // gösterilen spektrum (dB, +4.5 dB/oktav eğimli)
+    unsigned specW = 0; int specIdle = 0, tapId = 0;
     EqState base, cur;              // base: efektin sabit EQ'su, cur: ekrandaki (live: çalma konumundaki)
     std::vector<EqKey> keys;        // otomasyon anahtarları (yalnızca live yazar)
     int sel = -1, hover = -1, drag = -1;
@@ -559,20 +632,85 @@ struct EqEditor : AutoEditor
     float lastW = -1.f, tol = 0.003f;
     juce::Point<float> downNode;
 
-    EqEditor (std::shared_ptr<TrackState> s, const Effect& e, int sb, bool lv)
-        : AutoEditor (std::move (s), e, 9, sb, lv ? TR ("EQ · OTOMASYON") : juce::String ("EQ"), {}, {}), live (lv)
+    EqEditor (std::shared_ptr<TrackState> s, const Effect& e, int sb)
+        : AutoEditor (std::move (s), e, 9, sb, "EQ", {}, {})
     {
         const Effect& x = sb >= 0 ? e.subs[(size_t) sb] : e;
         base = cur = x.eq; keys = x.eqa;
+        mode = juce::jlimit (0, 2, x.eqMode); live = mode != 0;
         tol = juce::jlimit (1e-5f, 0.003f, (float) (0.02 / juce::jmax (0.05, e.length)));   // anahtar aralığı en az ~20 ms
         if (live && ! keys.empty()) cur = eqAt (base, keys, 0.0);
+        std::fill (std::begin (spec), std::end (spec), -120.f);
+        tapId = x.id; specTap().id.store (tapId);   // motor bu efektin sesini kaydetmeye başlar
+        bar.sel = mode; bar.col = col;
+        bar.onPick = [this] (int m) { setMode (m); };
+        addAndMakeVisible (bar);
+    }
+
+    ~EqEditor() override { int t = tapId; specTap().id.compare_exchange_strong (t, 0); }
+
+    bool plainHeader() const override { return true; }
+
+    void updateSpec()
+    {
+        auto& T = specTap();
+        const unsigned w = T.wr.load (std::memory_order_acquire);
+        const bool fresh = w != specW && w >= (unsigned) kSpecN;
+        specIdle = w != specW ? 0 : specIdle + 1; specW = w;
+        bool changed = false;
+        if (fresh)
+        {
+            static float re[kSpecN], im[kSpecN], mag[kSpecN / 2];
+            for (int i = 0; i < kSpecN; ++i)
+            {
+                const float win = 0.5f - 0.5f * std::cos (juce::MathConstants<float>::twoPi * (float) i / (float) (kSpecN - 1));
+                re[i] = T.buf[(w - (unsigned) kSpecN + (unsigned) i) & (unsigned) (SpecTap::N - 1)] * win; im[i] = 0.f;
+            }
+            specFft (re, im, kSpecN);
+            for (int k = 0; k < kSpecN / 2; ++k) mag[k] = 4.f * std::sqrt (re[k] * re[k] + im[k] * im[k]) / (float) kSpecN;   // tam ölçekli sinüs = 0 dB
+            const double binHz = T.sr.load() / (double) kSpecN;
+            const auto fc = [] (float c) { return kF0 * std::pow (kF1 / kF0, c / (float) (kCols - 1)); };
+            for (int c = 0; c < kCols; ++c)
+            {
+                const double b0 = (double) fc ((float) c - 0.5f) / binHz, b1 = (double) fc ((float) c + 0.5f) / binHz;
+                float m = 0.f;
+                if (b1 - b0 < 1.0)   // dar sütun: iki bin arasında doğrusal
+                {
+                    const double b = juce::jlimit (1.0, (double) kSpecN / 2 - 2, 0.5 * (b0 + b1)); const int i = (int) b; const float fr = (float) (b - i);
+                    m = mag[i] * (1.f - fr) + mag[i + 1] * fr;
+                }
+                else for (int i = juce::jmax (1, (int) b0); i <= juce::jmin (kSpecN / 2 - 1, (int) b1); ++i) m = juce::jmax (m, mag[i]);
+                const float db = 20.f * std::log10 (juce::jmax (m, 1e-6f)) + 4.5f * std::log2 (fc ((float) c) / 1000.f);
+                spec[c] += (db - spec[c]) * (db > spec[c] ? 0.6f : 0.15f);   // hızlı çıkış, yavaş iniş
+            }
+            changed = true;
+        }
+        else if (specIdle > 6)   // ses yok: spektrum yavaşça iner
+            for (auto& v : spec) if (v > -119.f) { v -= 3.f; changed = true; }
+        if (changed) repaint();
+    }
+    void resized() override { bar.setBounds (12, 3, 138, 22); }
+
+    void setMode (int m)
+    {
+        if (m == mode) return;
+        mode = m; live = m != 0; bar.sel = m; bar.repaint();
+        touching = false; drag = -1; lastW = -1.f; bubbleOn = false;
+        cur = live ? eqAt (base, keys, lastU >= 0.0 ? lastU : 0.0) : base;
+        editEffect (st, id, [this, m] (Effect& f)
+        {
+            if (sub >= (int) f.subs.size()) return;
+            (sub >= 0 ? f.subs[(size_t) sub] : f).eqMode = m;
+        });
+        repaint();
     }
 
     bool timeAxis() const override { return false; }
     juce::String hint() const override
     {
-        if (! live) return keys.empty() ? TR ("Çift tık: ekle / sil · tekerlek: Q") : TR ("Otomasyon var · sağ tık ile düzenle");
-        return TR ("Çalarken sürükle · çift tık: ekle / sil");
+        if (mode == 0) return TR ("Çift tık: ekle / sil · tekerlek: Q");
+        if (mode == 2) return TR ("Otomasyon çalınıyor");
+        return TR ("Çalarken sürükle · çift tık: ekle/sil");
     }
 
     juce::Rectangle<float> graph() const { auto r = plot(); if (live) r.removeFromBottom ((float) kStrip + 2.f); return r; }
@@ -584,7 +722,7 @@ struct EqEditor : AutoEditor
     static bool flat (int t) { return t == EqLowCut || t == EqHighCut || t == EqNotch; }   // kazancı olmayan türler: düğüm 0 dB'de
     juce::Point<float> nodeAt (int i) const { const auto& b = cur.b[i]; return { xOf (b.f), yG (flat (b.type) ? 0.f : b.g) }; }
     juce::Colour bandCol (int i) const { return col.withRotatedHue (0.09f * (float) i).brighter (0.25f); }
-    bool canWrite() const { return ! live || lastU >= 0.0; }   // live: oynatma konumu efektin penceresinde olmalı
+    bool canWrite() const { return mode == 0 || (mode == 1 && lastU >= 0.0); }   // Read: düzenlenmez; Write: oynatma konumu efektin penceresinde olmalı
 
     int hit (juce::Point<float> p) const
     {
@@ -601,7 +739,7 @@ struct EqEditor : AutoEditor
         return fText (b.f) + (flat (b.type) ? juce::String() : "   " + juce::String (b.g >= 0.f ? "+" : "") + juce::String (b.g, 1) + " dB") + "   Q " + juce::String (b.q, 2);
     }
     void showBand (int i, juce::Point<float> p) { bubbleTxt = bandText (i); bubblePos = p; bubbleOn = true; repaint(); }
-    void showHint (juce::Point<float> p) { bubbleTxt = TR ("Efekt penceresinde oynat"); bubblePos = p; bubbleOn = true; repaint(); }
+    void showHint (juce::Point<float> p) { bubbleTxt = mode == 2 ? TR ("Read: düzenlemek için Write / Off seç") : TR ("Efekt penceresinde oynat"); bubblePos = p; bubbleOn = true; repaint(); }
 
     // ---- yazma ----
     void pushEq()
@@ -628,10 +766,11 @@ struct EqEditor : AutoEditor
         else keys.insert (std::upper_bound (keys.begin(), keys.end(), u, [] (float x, const EqKey& k) { return x < k.u; }), EqKey { u, s });
         lastW = u;
     }
-    void commit() { if (live) writeKey ((float) lastU, cur); else base = cur; pushEq(); }
+    void commit() { if (mode == 1) writeKey ((float) lastU, cur); else base = cur; pushEq(); }
 
     void tick() override
     {
+        updateSpec();
         if (! live) return;
         if (touching) { if (lastU >= 0.0 && (float) lastU != lastW) { writeKey ((float) lastU, cur); pushEq(); } return; }
         const auto n = eqAt (base, keys, lastU >= 0.0 ? lastU : 0.0);
@@ -677,7 +816,7 @@ struct EqEditor : AutoEditor
     void plotDouble (const juce::MouseEvent& e) override
     {
         const auto p = e.position;
-        if (live && strip().contains (p)) { if (! keys.empty()) { FxHistory::Group gg; keys.clear(); pushEq(); } return; }   // zaman şeridi: otomasyonu sil
+        if (live && strip().contains (p)) { if (mode == 1 && ! keys.empty()) { FxHistory::Group gg; keys.clear(); pushEq(); } return; }   // zaman şeridi: otomasyonu sil
         if (! graph().contains (p)) return;
         if (! canWrite()) { showHint (p); return; }
         FxHistory::Group gg;
@@ -748,6 +887,20 @@ struct EqEditor : AutoEditor
             g.drawText ("+12", juce::Rectangle<float> (r.getX() + 5.f, yG (12.f) + 1.f, 26.f, 11.f).toNearestInt(), juce::Justification::centredLeft, false);
             g.drawText ("-12", juce::Rectangle<float> (r.getX() + 5.f, yG (-12.f) - 12.f, 26.f, 11.f).toNearestInt(), juce::Justification::centredLeft, false);
 
+            if (spec[0] > -118.f || spec[kCols / 2] > -118.f || spec[kCols - 1] > -118.f)   // spektrum (EQ sonrası ses)
+            {
+                juce::Path line, fill;
+                const auto yS = [&] (float db) { return r.getBottom() - juce::jlimit (0.f, 1.f, (db + 96.f) / 90.f) * r.getHeight(); };
+                for (int c = 0; c < kCols; ++c)
+                {
+                    const float x = r.getX() + r.getWidth() * (float) c / (float) (kCols - 1), y = yS (spec[c]);
+                    if (c == 0) { line.startNewSubPath (x, y); fill.startNewSubPath (x, r.getBottom()); fill.lineTo (x, y); }
+                    else { line.lineTo (x, y); fill.lineTo (x, y); }
+                }
+                fill.lineTo (r.getRight(), r.getBottom()); fill.closeSubPath();
+                g.setColour (Pal::text.withAlpha (0.09f)); g.fillPath (fill);
+                g.setColour (Pal::text.withAlpha (0.28f)); g.strokePath (line, juce::PathStrokeType (1.f));
+            }
             EqCoef cf[kEqN];
             for (int i = 0; i < kEqN; ++i) cf[i] = eqDesign (cur.b[i], kUiSr);
             const auto resp = [&] (float f, int only)
@@ -823,76 +976,6 @@ struct EqEditor : AutoEditor
     }
 };
 
-// Baloncuktaki EQ düğmesi: sol tık = EQ penceresi, sağ tık = çalarken hareket ettirilen EQ (otomasyon)
-struct EqPill : juce::Component, juce::SettableTooltipClient
-{
-    juce::Colour col { Pal::accent };
-    bool on = false, hasAuto = false;
-    std::function<void (bool)> onOpen;   // true: sağ tık
-    EqPill() { setMouseCursor (juce::MouseCursor::PointingHandCursor); setTooltip (TR ("Sol tık: EQ · Sağ tık: çalarken hareket ettir, kaydet (otomasyon)")); }
-    void paint (juce::Graphics& g) override
-    {
-        const auto r = getLocalBounds().toFloat().reduced (1.f);
-        const bool hot = isMouseOver();
-        if (on) g.setGradientFill (juce::ColourGradient (col.brighter (hot ? 0.35f : 0.2f), 0.f, r.getY(), col.darker (0.1f), 0.f, r.getBottom(), false));
-        else g.setColour (juce::Colours::white.withAlpha (hot ? 0.12f : 0.06f));
-        g.fillRoundedRectangle (r, 10.f);
-        const auto fg = on ? Pal::bg : hot ? Pal::text : Pal::dim;
-        g.setColour (fg);
-        const auto ic = Icon::eq();
-        const auto ir = juce::Rectangle<float> (r.getCentreX() - 30.f, r.getCentreY() - 9.f, 18.f, 18.f);
-        g.fillPath (ic, ic.getTransformToScaleToFit (ir, true));
-        g.setFont (uiFont (13.f, true).withExtraKerningFactor (0.06f));
-        g.drawText ("EQ", juce::Rectangle<float> (ir.getRight() + 6.f, r.getY(), 40.f, r.getHeight()).toNearestInt(), juce::Justification::centredLeft, false);
-        if (hasAuto) { g.setColour (on ? Pal::bg : col); g.fillEllipse (r.getRight() - 14.f, r.getY() + 7.f, 6.f, 6.f); }
-    }
-    void mouseEnter (const juce::MouseEvent&) override { repaint(); }
-    void mouseExit (const juce::MouseEvent&) override { repaint(); }
-    void mouseUp (const juce::MouseEvent& e) override { if (e.mouseWasClicked() && contains (e.getPosition()) && onOpen) onOpen (e.mods.isPopupMenu()); }
-};
-
-// EQ + Reverb baloncuğu: Reverb miktarı + Decay / Pre-Delay / Size (kartın k[9], k[14..16] knob'ları burada gösterilir; bağlama, senkron ve sağ tık otomasyonu kartla ortak) + EQ düğmesi
-struct RvBubble : juce::Component
-{
-    RvBubble (FxCard& c, bool eqOn, bool eqAuto, std::function<void (bool)> openEq)
-    {
-        k[0] = &c.k[9];
-        for (int i = 0; i < 3; ++i) k[i + 1] = &c.k[FxCard::kRvK + i];
-        for (auto& x : k) addAndMakeVisible (*x);
-        col = c.accent;
-        pill.col = col; pill.on = eqOn; pill.hasAuto = eqAuto; pill.onOpen = std::move (openEq);
-        addAndMakeVisible (pill);
-        getProperties().set ("accent", (juce::int64) col.getARGB());   // callout çerçevesi efekt rengiyle ışır (Look.h)
-        setSize (2 * 16 + 4 * 84 + 3 * 10, 40 + 112 + 8 + 32 + 14);
-    }
-    ~RvBubble() override { for (auto& x : k) if (x != nullptr) { removeChildComponent (x.getComponent()); x->setVisible (false); } }
-
-    void paint (juce::Graphics& g) override
-    {
-        // başlık: FxCard'daki gibi renkli nokta + ince ayırıcı
-        g.setColour (col.withAlpha (0.28f));
-        g.fillEllipse (16.f, 12.f, 14.f, 14.f);
-        g.setColour (col);
-        g.fillEllipse (19.f, 15.f, 8.f, 8.f);
-        g.setColour (Pal::text);
-        g.setFont (uiFont (15.f, true));
-        g.drawText ("EQ + REVERB", 38, 7, getWidth() - 54, 24, juce::Justification::centredLeft, false);
-        g.setColour (juce::Colours::white.withAlpha (0.06f));
-        g.fillRect (16.f, 34.f, (float) getWidth() - 32.f, 1.f);
-    }
-    void resized() override
-    {
-        auto r = getLocalBounds().reduced (16, 0).withTrimmedTop (40).withHeight (112);
-        for (auto& x : k) if (x != nullptr) { x->setBounds (r.removeFromLeft (84)); r.removeFromLeft (10); }
-        pill.setBounds (16, 40 + 112 + 8, getWidth() - 32, 32);
-    }
-
-private:
-    juce::Component::SafePointer<Knob> k[4];
-    EqPill pill;
-    juce::Colour col;
-};
-
 // Otomasyon / EQ penceresi: küçük = düğmenin yanında callout; çentikle aynı pencerede büyür (plugin ekranının ortası) / küçülür
 static void launchAuto (std::unique_ptr<AutoEditor> ae, juce::Rectangle<int> target, juce::Component::SafePointer<juce::Component> ed)
 {
@@ -937,11 +1020,11 @@ void MadenciEditor::hookAuto (AutoEditor& ae, int eid, int sub)
     };
 }
 
-void MadenciEditor::openEq (juce::Component& src, int sub, bool live)
+void MadenciEditor::openEq (juce::Component& src, int sub)
 {
     std::shared_ptr<TrackState> t; Effect e;
     if (! timeline.getSelected (t, e) || sub >= (int) e.subs.size()) return;
-    auto ed = std::make_unique<EqEditor> (t, e, sub, live);
+    auto ed = std::make_unique<EqEditor> (t, e, sub);
     hookAuto (*ed, e.id, sub);
     launchAuto (std::move (ed), src.getScreenBounds(), this);
 }
@@ -1031,23 +1114,11 @@ void MadenciEditor::bindCard (int ci)
     bind (14, [] (Effect& f, float v) { f.rvDecay = juce::jlimit (0.f, 1.f, v * 0.01f); });
     bind (15, [] (Effect& f, float v) { f.rvPre = juce::jlimit (0.f, 250.f, v); });
     bind (16, [] (Effect& f, float v) { f.rvSize = juce::jlimit (0.f, 1.f, v * 0.01f); });
-    c.eq.onClick = [this, ci]   // EQ + Reverb'e tek tık: Reverb / Decay / Pre-Delay / Size + EQ baloncuğu
+    c.onResize = [this] { panel.relayout(); };
+    c.eq.onClick = [&c] { c.setRvMode (true); };   // EQ + Reverb: kartın kontrolleri animasyonla EQ / Reverb görünümüne geçer
+    c.eqPill.onOpen = [this, ci]
     {
-        auto& cc = *panel.cards[(size_t) ci];
-        bool eqOn = false, eqAuto = false;
-        std::shared_ptr<TrackState> t; Effect e;
-        if (ci < (int) cardMap.size() && timeline.getSelected (t, e) && cardMap[(size_t) ci] < (int) e.subs.size())
-        {
-            const int kind = cardMap[(size_t) ci];
-            const auto& x = kind >= 0 ? e.subs[(size_t) kind] : e;
-            eqOn = x.eq.any(); eqAuto = ! x.eqa.empty();
-        }
-        juce::Component::SafePointer<MadenciEditor> sp (this);
-        auto open = [sp, ci] (bool live)
-        {
-            if (sp != nullptr && ci < (int) sp->panel.cards.size() && ci < (int) sp->cardMap.size()) sp->openEq (sp->panel.cards[(size_t) ci]->eq, sp->cardMap[(size_t) ci], live);
-        };
-        juce::CallOutBox::launchAsynchronously (std::make_unique<RvBubble> (cc, eqOn, eqAuto, open), cc.eq.getScreenBounds(), nullptr).setLookAndFeel (&getLookAndFeel());
+        if (ci < (int) panel.cards.size() && ci < (int) cardMap.size()) openEq (panel.cards[(size_t) ci]->eqPill, cardMap[(size_t) ci]);
     };
     c.notes.onPick = [this, ci] (int d) { editCard (ci, [d] (Effect& f) { f.div = d; }); };
     c.fanNotes.onPick = [this, ci] (int d) { editCard (ci, [d] (Effect& f) { f.fanDiv = d; }); };
@@ -1085,6 +1156,7 @@ void MadenciEditor::refreshPanel()
     for (int ci = before; ci < n; ++ci) bindCard (ci);
     if (e.id != shownId) panel.last = 0;          // başka efekt: ana efektin kartından başla
     else if (n > shownCount) panel.last = n - 1;  // yeni kart eklendi: öne gelsin
+    if (e.id != shownId || n < before) for (auto& cd : panel.cards) cd->setRvMode (false, true);   // başka efekt / kart çıktı: EQ / Reverb görünümü kapanır
     shownId = e.id; shownCount = n;
 
     auto setup = [] (Knob& k, const ParamDef& d, juce::Colour col)
@@ -1208,7 +1280,7 @@ void MadenciEditor::syncValues()
         set (8, x.fanSmooth);
         set (9, x.reverb * 100.f);
         c.eq.setValue (x.reverb * 100.f, juce::dontSendNotification);
-        { const bool eo = x.eq.any() || ! x.eqa.empty(); if (eo != c.eq.eqOn) { c.eq.eqOn = eo; c.eq.repaint(); } }
+        { const bool eo = x.eq.any() || ! x.eqa.empty(); if (eo != c.eq.eqOn) { c.eq.eqOn = eo; c.eq.repaint(); } const bool ea = ! x.eqa.empty() && x.eqMode != 0; if (eo != c.eqPill.on || ea != c.eqPill.hasAuto || c.eqPill.col != c.accent) { c.eqPill.on = eo; c.eqPill.hasAuto = ea; c.eqPill.col = c.accent; c.eqPill.repaint(); } }
         set (10, x.dark ? 1.0 : 0.0);
         set (11, x.type == Thick ? x.formant : x.tail * 100.f);
         set (12, x.rnd * 100.f);

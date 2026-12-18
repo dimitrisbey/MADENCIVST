@@ -886,14 +886,17 @@ void MadenciProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
             // EQ (EQ + Reverb düğmesi): efektin çıkışına, reverb'den önce. Otomasyon anahtarları varsa çalma konumuna göre, yoksa sabit EQ. Katsayılar 32 örnekte bir
             auto eqFx = [&] (const Effect& e, const Mod& m, float* s)
             {
-                if (! e.eq.any() && e.eqa.empty()) return;
+                const bool au = e.eqMode != 0 && ! e.eqa.empty();   // Off: otomasyon duyulmaz
+                const bool tap = specTap().id.load (std::memory_order_relaxed) == e.id;   // EQ penceresi açık: EQ sonrası ses spektrum için kaydedilir
+                if (! e.eq.any() && ! au) { if (tap) specTap().push (s, sr); return; }
                 Lane::EqSlot* S = nullptr; Lane::EqSlot* fr = nullptr;
                 for (auto& q : L.eqs) { if (q.id == e.id) { S = &q; break; } if (q.id == 0 && fr == nullptr) fr = &q; }
                 if (S == nullptr) { if (fr == nullptr) return; S = fr; S->id = e.id; S->run.reset(); }
                 S->fed = true;
                 if ((S->run.cnt++ & 31u) == 0)
-                    S->run.update (e.eqa.empty() ? e.eq : eqAt (e.eq, e.eqa, juce::jlimit (0.0, 1.0, ((double) tin - m.a) * m.invLen)), sr);
+                    S->run.update (! au ? e.eq : eqAt (e.eq, e.eqa, juce::jlimit (0.0, 1.0, ((double) tin - m.a) * m.invLen)), sr);
                 S->run.process (s);
+                if (tap) specTap().push (s, sr);
             };
             // Reverb knobu (her efekt): efektin çıkışı (wg ağırlıklı) efektin kendi reverbine girer, çıkış sesin ÜSTÜNE eklenir
             auto rvFeed = [&] (const Effect& e, bool aRv, const Mod& m, const float* y, float wg)
@@ -1170,6 +1173,7 @@ void writeEffect (juce::XmlElement* x, const Effect& e)
     x->setAttribute ("sauto", e.scaleAuto);
     x->setAttribute ("fmt", (double) e.formant);
     if (e.eq.any()) x->setAttribute ("eq", eqText (e.eq));
+    if (e.eqMode != 0) x->setAttribute ("eqm", e.eqMode);
     if (! e.eqa.empty())
     {
         juce::StringArray ks;
@@ -1257,6 +1261,7 @@ Effect readEffect (const juce::XmlElement& x, int ver)
         EqKey k; k.u = juce::jlimit (0.f, 1.f, t[0].getFloatValue());
         if (eqParse (t, 1, k.s) && (e.eqa.empty() || k.u >= e.eqa.back().u)) e.eqa.push_back (k);
     }
+    e.eqMode = juce::jlimit (0, 2, x.getIntAttribute ("eqm", e.eqa.empty() ? 0 : 2));   // eski projeler: otomasyon varsa Read
     const auto wv = juce::StringArray::fromTokens (x.getStringAttribute ("wcv"), false);
     for (int i = 0; i < kPanN && i < wv.size(); ++i) e.wc[i] = juce::jlimit (-1.f, 1.f, wv[i].getFloatValue());
     const auto lv = juce::StringArray::fromTokens (x.getStringAttribute ("lvl"), false);

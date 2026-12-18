@@ -116,15 +116,79 @@ struct Notch : juce::Component
     void mouseUp (const juce::MouseEvent& e) override { if (e.mouseWasClicked() && contains (e.getPosition()) && onClick) onClick(); }
 };
 
-// "EQ + Reverb": knob görünümünde ama düğme. Sol tık = baloncuk (Reverb / Decay / Pre-Delay / Size + EQ). Halka Reverb miktarını gösterir
+// EQ düğmesi (kart içi EQ / Reverb görünümünde): tık = EQ penceresi (otomasyon modu pencerenin sol üstünde: Off / Write / Read)
+struct EqPill : juce::Component, juce::SettableTooltipClient
+{
+    juce::Colour col { Pal::accent };
+    bool on = false, hasAuto = false;
+    std::function<void()> onOpen;
+    EqPill() { setMouseCursor (juce::MouseCursor::PointingHandCursor); setTooltip (TR ("EQ · sol üstten Off / Write / Read")); }
+    void paint (juce::Graphics& g) override
+    {
+        const auto r = getLocalBounds().toFloat().reduced (1.f);
+        const bool hot = isMouseOver();
+        if (on) g.setGradientFill (juce::ColourGradient (col.brighter (hot ? 0.35f : 0.2f), 0.f, r.getY(), col.darker (0.1f), 0.f, r.getBottom(), false));
+        else g.setColour (juce::Colours::white.withAlpha (hot ? 0.12f : 0.06f));
+        g.fillRoundedRectangle (r, 10.f);
+        const auto fg = on ? Pal::bg : hot ? Pal::text : Pal::dim;
+        g.setColour (fg);
+        const auto ic = Icon::eq();
+        const auto ir = juce::Rectangle<float> (r.getCentreX() - 30.f, r.getCentreY() - 9.f, 18.f, 18.f);
+        g.fillPath (ic, ic.getTransformToScaleToFit (ir, true));
+        g.setFont (uiFont (13.f, true).withExtraKerningFactor (0.06f));
+        g.drawText ("EQ", juce::Rectangle<float> (ir.getRight() + 6.f, r.getY(), 40.f, r.getHeight()).toNearestInt(), juce::Justification::centredLeft, false);
+        if (hasAuto) { g.setColour (on ? Pal::bg : col); g.fillEllipse (r.getRight() - 14.f, r.getY() + 7.f, 6.f, 6.f); }
+    }
+    void mouseEnter (const juce::MouseEvent&) override { repaint(); }
+    void mouseExit (const juce::MouseEvent&) override { repaint(); }
+    void mouseUp (const juce::MouseEvent& e) override { if (! e.mods.isPopupMenu() && e.mouseWasClicked() && contains (e.getPosition()) && onOpen) onOpen(); }
+};
+
+// Geri tuşu (kart içi EQ / Reverb görünümünden çıkış)
+struct BackBtn : juce::Component
+{
+    std::function<void()> onClick;
+    BackBtn() { setMouseCursor (juce::MouseCursor::PointingHandCursor); }
+    void paint (juce::Graphics& g) override
+    {
+        const auto r = getLocalBounds().toFloat().reduced (1.f);
+        if (isMouseOver()) { g.setColour (juce::Colours::white.withAlpha (0.12f)); g.fillEllipse (r); }
+        const auto c = r.getCentre();
+        juce::Path p;
+        p.startNewSubPath (c.x + 2.5f, c.y - 6.f); p.lineTo (c.x - 3.5f, c.y); p.lineTo (c.x + 2.5f, c.y + 6.f);
+        g.setColour (isMouseOver() ? Pal::text : Pal::dim);
+        g.strokePath (p, juce::PathStrokeType (2.2f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+    }
+    void mouseEnter (const juce::MouseEvent&) override { repaint(); }
+    void mouseExit (const juce::MouseEvent&) override { repaint(); }
+    void mouseUp (const juce::MouseEvent& e) override { if (e.mouseWasClicked() && contains (e.getPosition()) && onClick) onClick(); }
+};
+
+// "EQ + Reverb": knob boyutunda ama düğme (halka / yüzde yok). Tık = kart içinde EQ / Reverb görünümüne geçer
 struct EqRvBtn : Knob
 {
-    bool eqOn = false;   // EQ'da açık bant ya da otomasyon var: yazıda "EQ" görünür
-    EqRvBtn()
+    bool eqOn = false;   // EQ'da açık bant ya da otomasyon var
+    EqRvBtn() { setScrollWheelEnabled (false); }
+    void paint (juce::Graphics& g) override
     {
-        setScrollWheelEnabled (false);
-        fmt = [this] (double v) { return (eqOn ? TR ("EQ · ") : juce::String()) + juce::String (juce::roundToInt (v)) + "%"; };
+        const auto b = getLocalBounds().toFloat();
+        const float d = juce::jmin (b.getWidth(), b.getHeight() - 32.f);
+        const juce::Rectangle<float> k (b.getCentreX() - d * 0.5f, b.getY() + 2.f, d, d);
+        const auto face = k.reduced (9.f);
+        const bool hot = isMouseOver(), lit = eqOn || getValue() > 0.0;
+        g.setGradientFill (juce::ColourGradient (Pal::field.brighter (hot ? 0.5f : 0.36f), face.getCentreX(), face.getY(), Pal::card.darker (0.5f), face.getCentreX(), face.getBottom(), false));
+        g.fillEllipse (face);
+        g.setColour (lit ? col.withAlpha (hot ? 0.95f : 0.75f) : juce::Colours::white.withAlpha (hot ? 0.4f : 0.22f));
+        g.drawEllipse (face.reduced (0.5f), lit ? 2.f : 1.f);
+        g.setColour (hot ? juce::Colours::white : Pal::text.withAlpha (0.82f));
+        g.fillPath (icon, icon.getTransformToScaleToFit (face.reduced (face.getWidth() * 0.28f), true));
+        if (hasAuto) { g.setColour (autoLive ? juce::Colours::white : col.withAlpha (0.8f)); g.fillEllipse (k.getRight() - 4.f, k.getY() + 2.f, 6.f, 6.f); }
+        g.setColour (Pal::dim);
+        g.setFont (uiFont (11.5f).withExtraKerningFactor (0.02f));
+        g.drawText (name, b.withTop (k.getBottom() + 1.f).toNearestInt().withTrimmedTop (7), juce::Justification::centredTop, false);
     }
+    void mouseEnter (const juce::MouseEvent&) override { repaint(); }
+    void mouseExit (const juce::MouseEvent&) override { repaint(); }
     void mouseDown (const juce::MouseEvent&) override {}
     void mouseDrag (const juce::MouseEvent&) override {}
     void mouseDoubleClick (const juce::MouseEvent&) override {}
@@ -135,16 +199,20 @@ struct EqRvBtn : Knob
 struct AutoEditor;   // PluginEditor.cpp
 
 // Tek efektin kontrol kartı (ana efekt, FAN katmanı ya da EKLE ile eklenen efekt)
-class FxCard : public juce::Component
+class FxCard : public juce::Component, private juce::Timer
 {
 public:
     static constexpr int kPad = 18, kS = 24;   // kS: gölge payı (kartın görünen gövdesi bunun içinde)
     juce::Colour accent { Pal::faint };
     int levelIdx = -1;               // k[] içinde Seviye'nin indeksi (efekte göre 0..2), yoksa -1
     juce::Label title;
-    static constexpr int kRvK = 14;  // k[14..16] ve k[9] (Reverb): baloncuğun knob'ları (kartta durmaz, RvBubble gösterir); kartta onların yerinde eq düğmesi var
+    static constexpr int kRvK = 14;  // k[14..16] ve k[9] (Reverb): yalnızca EQ / Reverb görünümünde görünür; normal görünümde yerlerinde eq düğmesi var
     Knob k[kNumKnobs];               // 0..2 efektin kendi kontrolleri (sonuncusu Seviye), 3 FAN derinliği, 4 Pan, 5 Mod (reverb / telefon), 6 Dry/Wet, 7 Ping Pong, 8 FAN yumuşatma, 9 Reverb (her efekt), 10 Karanlık, 11 Kuyruk, 12 Humanize (Harmony), 13 Scale, 14 Decay, 15 Pre-Delay, 16 Size
-    EqRvBtn eq;                      // EQ + Reverb (Seviye ile Pan arasında)
+    EqRvBtn eq;                      // EQ + Reverb düğmesi (Seviye ile Pan arasında): tık = EQ / Reverb görünümü
+    EqPill eqPill;                   // EQ / Reverb görünümünün sol bölümü: EQ düğmesi
+    BackBtn back;                    // EQ / Reverb görünümünden çıkış (sol üst)
+    std::function<void()> onResize;  // görünüm değişince kart boyutu değişir: panel yeniden yerleşir
+    bool rvMode = false;             // EQ / Reverb görünümü açık
     ChipBar notes, fanNotes;         // Stutter / Delay hızı, FAN hızı
     CloseBtn close;
     bool fmtFirst = false;           // Kalın Ses: Formant (11) Pitch'in (0) soluna
@@ -159,6 +227,21 @@ public:
             addAndMakeVisible (c);
         for (int i = 0; i < kRvK; ++i) if (i != 9) addChildComponent (k[i]);
         addChildComponent (eq);
+        for (int i : { 9, 14, 15, 16 }) addChildComponent (k[i]);
+        addChildComponent (eqPill); addChildComponent (back);
+        back.onClick = [this] { setRvMode (false); };
+    }
+
+    // EQ / Reverb görünümü: normal kontroller sola kayıp solar, EQ + Reverb kontrolleri sağdan gelir (~180 ms)
+    void setRvMode (bool on, bool instant = false)
+    {
+        if (on == rvMode && ! instant) return;
+        const bool changed = on != rvMode;
+        rvMode = on;
+        for (auto* c : normalComps()) c->setInterceptsMouseClicks (! on, ! on);
+        if (instant) { rvT = on ? 1.f : 0.f; stopTimer(); applyAnim(); }
+        else startTimerHz (60);
+        if (changed && onResize) onResize();
     }
 
     // Seviye, EQ + Reverb, Pan, Dry/Wet kartın en sağında, diğer kontrollerden dikey çizgiyle ayrılır
@@ -166,13 +249,13 @@ public:
 
     int wantedW() const
     {
-        int nl = 0, nr = eq.isVisible() ? 1 : 0; for (int i = 0; i < kRvK; ++i) if (k[i].isVisible()) (isRight (i) ? nr : nl)++;
+        int nl = 0, nr = eq.isVisible() ? 1 : 0; for (int i = 0; i < kRvK; ++i) if (i != 9 && k[i].isVisible()) (isRight (i) ? nr : nl)++;
         const int chips = notes.isVisible() || fanNotes.isVisible() ? 470 : 0;
-        return juce::jmax (chips, 2 * kPad + (nl + nr) * 94 - 10 + (nl > 0 && nr > 0 ? 18 : 0), 250);
+        return juce::jmax (chips, 2 * kPad + (nl + nr) * 94 - 10 + (nl > 0 && nr > 0 ? 18 : 0), 250, rvMode ? 2 * kPad + kRvW : 0);
     }
     juce::Rectangle<int> body() const { return getLocalBounds().reduced (kS); }
     bool hitTest (int x, int y) override { return body().contains (x, y); }   // gölge payı tıklamayı timeline'a bırakır
-    int wantedH() const { return 14 + 24 + 6 + 112 + (notes.isVisible() ? 36 : 0) + (fanNotes.isVisible() ? 36 : 0) + 14; }
+    int wantedH() const { return juce::jmax (14 + 24 + 6 + 112 + (notes.isVisible() ? 36 : 0) + (fanNotes.isVisible() ? 36 : 0) + 14, rvMode ? 14 + 24 + 6 + 16 + 112 + 14 : 0); }
 
     void paint (juce::Graphics& g) override
     {
@@ -208,10 +291,26 @@ public:
             g.setGradientFill (gr);
             g.fillRect (sep);
         }
-        g.setColour (accent.withAlpha (0.28f));   // başlık noktası + ışıma
-        g.fillEllipse (c.getX() + 17.f, c.getY() + 23.f, 14.f, 14.f);
-        g.setColour (accent);
-        g.fillEllipse (c.getX() + 20.f, c.getY() + 26.f, 8.f, 8.f);
+        const float de = 1.f - ease();   // başlık noktası + ışıma (EQ / Reverb görünümünde yerini geri tuşu alır)
+        if (de > 0.01f)
+        {
+            g.setColour (accent.withAlpha (0.28f * de));
+            g.fillEllipse (c.getX() + 17.f, c.getY() + 23.f, 14.f, 14.f);
+            g.setColour (accent.withAlpha (de));
+            g.fillEllipse (c.getX() + 20.f, c.getY() + 26.f, 8.f, 8.f);
+        }
+        if (const float e = ease(); e > 0.01f)   // EQ / Reverb bölüm başlıkları + aralarındaki çizgi
+        {
+            g.setColour (Pal::dim.withAlpha (e));
+            g.setFont (uiFont (12.f, true).withExtraKerningFactor (0.06f));
+            const int dx = juce::roundToInt ((1.f - e) * 14.f);
+            g.drawText ("EQ", lblEq.translated (dx, 0), juce::Justification::centred, false);
+            g.drawText ("Reverb", lblRv.translated (dx, 0), juce::Justification::centred, false);
+            juce::ColourGradient gr (juce::Colours::white.withAlpha (0.f), 0.f, (float) rvSep.getY(), juce::Colours::white.withAlpha (0.f), 0.f, (float) rvSep.getBottom(), false);
+            gr.addColour (0.5, juce::Colours::white.withAlpha (0.14f * e));
+            g.setGradientFill (gr);
+            g.fillRect (rvSep.translated (dx, 0));
+        }
 
     }
 
@@ -242,6 +341,41 @@ public:
         for (int i : left) { k[i].setBounds (kr.removeFromLeft (84)); kr.removeFromLeft (10); }
         if (notes.isVisible())    notes.setBounds (in.removeFromTop (36).withTrimmedTop (4));
         if (fanNotes.isVisible()) fanNotes.setBounds (in.removeFromTop (36).withTrimmedTop (4));
+
+        // EQ / Reverb görünümü: sol EQ bölümü | çizgi | sağ Reverb bölümü (başlık satırı üstte, kontroller altında)
+        const auto bd = body();
+        const int x0 = bd.getX() + kPad, y0 = bd.getY() + 14 + 24 + 6, ky = y0 + 16;
+        back.setBounds (bd.getX() + 10, bd.getY() + 16, 28, 28);
+        lblEq = { x0, y0, 84, 16 };
+        eqPill.setBounds (x0, ky + (112 - 44) / 2, 84, 44);
+        rvSep = { x0 + 84 + 9, y0 + 4, 1, 16 + 112 - 8 };
+        int rx = x0 + 84 + 18;
+        lblRv = { rx, y0, 4 * 84 + 3 * 10, 16 };
+        for (int i : { 9, 14, 15, 16 }) { k[i].setBounds (rx, ky, 84, 112); rx += 94; }
+    }
+
+private:
+    static constexpr int kRvW = 84 + 18 + 4 * 84 + 3 * 10;   // EQ bölümü + çizgi + 4 reverb knob'u
+    float rvT = 0.f;                                          // 0: normal görünüm, 1: EQ / Reverb görünümü
+    juce::Rectangle<int> lblEq, lblRv, rvSep;
+
+    float ease() const { return rvT * rvT * (3.f - 2.f * rvT); }
+    std::vector<juce::Component*> normalComps() { std::vector<juce::Component*> v { &eq, &notes, &fanNotes }; for (int i = 0; i < kRvK; ++i) if (i != 9) v.push_back (&k[i]); return v; }
+    std::vector<juce::Component*> rvComps() { return { &k[9], &k[14], &k[15], &k[16], &eqPill, &back }; }
+    void applyAnim()
+    {
+        const float e = ease();
+        for (auto* c : normalComps()) { c->setAlpha (1.f - e); c->setTransform (juce::AffineTransform::translation (-14.f * e, 0.f)); }
+        const bool show = rvMode || e > 0.001f;
+        for (auto* c : rvComps()) { c->setVisible (show); c->setAlpha (e); c->setTransform (juce::AffineTransform::translation (14.f * (1.f - e), 0.f)); }
+        repaint();
+    }
+    void timerCallback() override
+    {
+        const float step = 1.f / 11.f, tgt = rvMode ? 1.f : 0.f;   // ~180 ms
+        rvT = rvT < tgt ? juce::jmin (tgt, rvT + step) : juce::jmax (tgt, rvT - step);
+        applyAnim();
+        if (rvT == tgt) stopTimer();
     }
 };
 
@@ -456,7 +590,7 @@ private:
     void showToast (const juce::String&);
     void setColourMode (int m);
     void openAuto (int ki, juce::Component& src, int sub);   // ki: kontrol indeksi (FxCard::k). sub: -1 ana efekt, >= 0 alt efekt
-    void openEq (juce::Component& src, int sub, bool live);   // EQ penceresi: live = sağ tık, çalarken hareket ettirilen EQ kaydedilir (otomasyon)
+    void openEq (juce::Component& src, int sub);   // EQ penceresi (Off / Write / Read otomasyon modu pencerede)
     void hookAuto (AutoEditor&, int eid, int sub);            // oynatma konumu / seek / Boşluk / döngü bağlantıları (otomasyon ve EQ penceresi ortak)
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (MadenciEditor)

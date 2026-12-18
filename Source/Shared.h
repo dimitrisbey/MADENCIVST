@@ -55,6 +55,17 @@ constexpr int kNumKnobs = 17;   // efekt kartındaki kontrol sayısı (PluginEdi
 
 // ---- EQ (efekt çıkışı): Pro-Q tarzı en çok kEqN bant. Sabit durum Effect::eq, otomasyon Effect::eqa (konuma göre anahtar kareler) ----
 constexpr int kEqN = 8;
+// EQ penceresinin spektrumu: motor, penceresi açık efektin (id) EQ sonrası sesini halka tampona yazar; arayüz FFT'yi kendisi alır (kilitsiz, tek yazar)
+struct SpecTap
+{
+    static constexpr int N = 8192;
+    std::atomic<int> id { 0 };            // 0: kapalı
+    std::atomic<unsigned> wr { 0 };
+    std::atomic<double> sr { 48000.0 };
+    float buf[N] = {};
+    void push (const float* s, double rate) { const unsigned w = wr.load (std::memory_order_relaxed); buf[w & (N - 1)] = 0.5f * (s[0] + s[1]); wr.store (w + 1, std::memory_order_release); sr.store (rate, std::memory_order_relaxed); }
+};
+inline SpecTap& specTap() { static SpecTap t; return t; }
 enum EqType { EqBell = 0, EqLowShelf, EqHighShelf, EqLowCut, EqHighCut, EqNotch, kNumEqTypes };
 struct EqBand
 {
@@ -148,7 +159,8 @@ struct Effect
     int xg = 0;                         // CROSS TRACK: 0 = tek track'te. Aynı xg'li efektler farklı track'lerde birer kopyadır; konum / uzunluk birlikte değişir, çizimde tek saydam kutu olarak görünür
     int parent = 0;                     // yalnızca motor listesinde (flattenFx): alt efektin ana efektinin id'si, 0 = ana efekt
     EqState eq;                         // EQ + Reverb düğmesindeki EQ: efektin çıkışına (reverb'den önce) uygulanır
-    std::vector<EqKey> eqa;             // EQ otomasyonu: boşsa sabit EQ, doluysa u'ya göre sıralı anahtar kareler (sağ tık ile çalarken kaydedilir)
+    std::vector<EqKey> eqa;             // EQ otomasyonu: boşsa sabit EQ, doluysa u'ya göre sıralı anahtar kareler (Write modunda çalarken kaydedilir)
+    int eqMode = 0;                     // EQ otomasyon modu: 0 Off (anahtarlar saklanır ama duyulmaz), 1 Write (çalarken kaydeder), 2 Read (anahtarları çalar)
     std::vector<Effect> subs;           // EKLE ile bu efektin üstüne eklenenler (Fan hariç: o 'fan' alanlarında). Konum / uzunluk ana efektten gelir, bkz. flattenFx
 };
 
