@@ -733,7 +733,7 @@ private:
 };
 
 // Host'u MIDI Machine Control (MMC) ile yönetmek için: VST3 host'a konum / transport komutu veremez, MMC verir.
-// loopMIDI portu -> Studio One: Seçenekler > Harici Cihazlar > Ekle > PreSonus > MMC, "Receive From" = bu port.
+// loopMIDI veya Windows MIDI Services (Basic Loopback) portu -> Studio One: Seçenekler > Harici Cihazlar > Ekle > PreSonus > MMC, "Receive From" = bu port.
 // Kullanılan komutlar: Locate (atla), Play, Stop. Hepsi plugin içinden: ruler'a tık, boşluk tuşu, kaynak taraması, döngü.
 class HostSeek
 {
@@ -769,6 +769,18 @@ public:
         if (o == nullptr) return false;
         out = std::move (o); cur = name;
         return true;
+    }
+
+    // Öncelik: loopMIDI > "MADENCI" adlı port (Windows MIDI Services Basic Loopback) > MIDI Services varsayılan Basic Loopback.
+    // Windows MIDI Services portları WinMM üzerinden de görünür; ek SDK/DLL gerekmez.
+    bool autoOpen()
+    {
+        if (isOpen()) return true;
+        const auto all = devices();
+        for (auto key : { "loopMIDI", "MADENCI", "Basic App Loopback" })
+            for (auto& d : all)
+                if (d != virtualName() && d.containsIgnoreCase (key) && open (d)) return true;
+        return false;
     }
 
     void restoreLast()

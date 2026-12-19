@@ -338,11 +338,9 @@ MadenciEditor::MadenciEditor (MadenciProcessor& p)
 {
     setLookAndFeel (&look);
     setOpaque (true);   // paint() tüm alanı doldurur: pencere altındaki yüzeyle birleştirme / gereksiz çizim yok
-    {   // loopMIDI portu otomatik seçilir; bulunamazsa son kullanılan çıkış
+    {   // loopMIDI > Windows MIDI Services loopback otomatik seçilir; bulunamazsa son kullanılan çıkış
         auto& hs = HostSeek::get();
-        if (! hs.isOpen())
-            for (auto& d : hs.devices())
-                if (d.containsIgnoreCase ("loopMIDI") && hs.open (d)) break;
+        hs.autoOpen();
         hs.restoreLast();
     }
     addAndMakeVisible (timeline);
@@ -420,7 +418,7 @@ MadenciEditor::MadenciEditor (MadenciProcessor& p)
     status.setFont (uiFont (12.f));
 
     timeline.onSelectionChanged = [this] { refreshPanel(); };
-    timeline.onNoSeekOutput = [this] { showToast (TR ("loopMIDI portu bulunamadı. loopMIDI'yi başlatıp pencereyi yeniden aç.")); };
+    timeline.onNoSeekOutput = [this] { showToast (TR ("MIDI portu bulunamadı. loopMIDI'yi başlat veya Windows MIDI Services'te \"MADENCI\" loopback'i oluştur, sonra pencereyi yeniden aç.")); };
     seenRev = FxHistory::get().revision();
     refreshPanel();
     timerCallback();
