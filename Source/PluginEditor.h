@@ -570,6 +570,207 @@ private:
     juce::TextButton btn;
 };
 
+// Tıklanabilir vurgu "çipi" (ayar değeri)
+struct ClickText : juce::Component, juce::SettableTooltipClient
+{
+    juce::String text;
+    std::function<void()> onClick;
+    ClickText() { setMouseCursor (juce::MouseCursor::PointingHandCursor); }
+    void paint (juce::Graphics& g) override
+    {
+        const auto c = isMouseOver() ? Pal::accentHi : Pal::accent;
+        g.setColour (c.withAlpha (isMouseOver() ? 0.26f : 0.16f));
+        g.fillRoundedRectangle (getLocalBounds().toFloat().reduced (1.f), 8.f);
+        g.setColour (c);
+        g.setFont (uiFont (15.f, true));
+        g.drawText (text, getLocalBounds(), juce::Justification::centred, false);
+    }
+    void mouseEnter (const juce::MouseEvent&) override { repaint(); }
+    void mouseExit (const juce::MouseEvent&) override { repaint(); }
+    void mouseUp (const juce::MouseEvent& e) override { if (e.mouseWasClicked() && contains (e.getPosition()) && onClick) onClick(); }
+};
+
+// Ayarlar: lisans durumu + önbellek yönetimi (editörün üstünü kaplar, dışına tıklayınca / Esc ile kapanır)
+struct SettingsPanel : juce::Component, private juce::Timer
+{
+    SettingsPanel (LicenseManager& m, std::function<juce::File()> keep) : lm (m), keepFile (std::move (keep))
+    {
+        setVisible (false);
+        closeBtn.onClick = [this] { closePanel(); };
+        limitBtn.setTooltip (TR ("Tıkla: 100 MB, 300 MB, 500 MB, 1 GB arasında değişir"));
+        limitBtn.onClick = [this]
+        {
+            static const int steps[] = { 100, 300, 500, 1000 };
+            auto& s = Settings::get();
+            int i = 0;
+            for (int k = 0; k < 4; ++k) if (steps[k] == s.cacheMB.load()) i = k;
+            s.cacheMB = steps[(i + 1) % 4];
+            apply();
+        };
+        clearBtn.setButtonText (clearText());
+        clearBtn.setWantsKeyboardFocus (false);
+        clearBtn.onClick = [this]
+        {
+            if (! armed) { armed = true; armUntil = juce::Time::getMillisecondCounter() + 3000; clearBtn.setButtonText (TR ("Emin misin? Tekrar tıkla")); return; }
+            disarm();
+            cacheClear();
+            refresh();
+        };
+        daysLabel.setEditable (true, false, false);
+        daysLabel.setJustificationType (juce::Justification::centred);
+        daysLabel.setFont (uiFont (15.f, true));
+        daysLabel.setColour (juce::Label::textColourId, Pal::accent);
+        daysLabel.setColour (juce::Label::backgroundColourId, Pal::field);
+        daysLabel.setColour (juce::Label::outlineColourId, Pal::line);
+        daysLabel.setMouseCursor (juce::MouseCursor::PointingHandCursor);
+        daysLabel.onEditorShow = [this] { if (auto* ed = daysLabel.getCurrentTextEditor()) ed->setInputRestrictions (2, "0123456789"); };
+        daysLabel.onTextChange = [this]
+        {
+            const auto txt = daysLabel.getText().trim();
+            auto& s = Settings::get();
+            if (txt.isNotEmpty()) s.cacheDays = juce::jlimit (1, 90, txt.getIntValue());
+            apply();
+        };
+        daysText.setText (TR ("günlüğüne açılmayan proje önbelleği temizlenir"), juce::dontSendNotification);
+        daysText.setFont (uiFont (13.f));
+        daysText.setColour (juce::Label::textColourId, Pal::text);
+        daysText.setInterceptsMouseClicks (false, false);
+        for (auto* c : std::initializer_list<juce::Component*> { &closeBtn, &limitBtn, &clearBtn, &daysLabel, &daysText }) addAndMakeVisible (c);
+    }
+
+    void open() { disarm(); refresh(); setVisible (true); toFront (true); startTimerHz (4); }
+    void closePanel() { disarm(); stopTimer(); setVisible (false); }
+    void toggle() { if (isVisible()) closePanel(); else open(); }
+
+    void paint (juce::Graphics& g) override
+    {
+        g.fillAll (juce::Colours::black.withAlpha (0.6f));
+        const auto cr = cardR.toFloat();
+        g.setColour (Pal::card);
+        g.fillRoundedRectangle (cr, 16.f);
+        g.setColour (juce::Colours::white.withAlpha (0.08f));
+        g.drawRoundedRectangle (cr.reduced (0.5f), 16.f, 1.f);
+
+        // lisans durumu: yeşil tik + metin
+        const auto lr = licR.toFloat();
+        const auto d = juce::Rectangle<float> (lr.getX(), lr.getY() + 1.f, 26.f, 26.f);
+        const auto col = licOk ? Pal::ok : Pal::warn;
+        g.setColour (col.withAlpha (0.2f));
+        g.fillEllipse (d);
+        g.setColour (col);
+        juce::Path t;
+        if (licOk)
+        {
+            t.startNewSubPath (d.getX() + d.getWidth() * .27f, d.getY() + d.getHeight() * .53f);
+            t.lineTo (d.getX() + d.getWidth() * .43f, d.getY() + d.getHeight() * .69f);
+            t.lineTo (d.getX() + d.getWidth() * .74f, d.getY() + d.getHeight() * .34f);
+        }
+        else
+        {
+            t.startNewSubPath (d.getCentreX(), d.getY() + d.getHeight() * .27f);
+            t.lineTo (d.getCentreX(), d.getY() + d.getHeight() * .58f);
+            t.startNewSubPath (d.getCentreX(), d.getY() + d.getHeight() * .74f);
+            t.lineTo (d.getCentreX(), d.getY() + d.getHeight() * .75f);
+        }
+        g.strokePath (t, juce::PathStrokeType (2.4f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+        juce::AttributedString a;
+        a.setJustification (juce::Justification::centredLeft);
+        if (licHead.isNotEmpty()) a.append (licHead + " ", uiFont (16.f, true), Pal::ok);
+        a.append (licTail, uiFont (16.f, true), Pal::text);
+        a.draw (g, lr.withTrimmedLeft (36.f));
+
+        // Cache Management kutusu
+        g.setColour (Pal::lane);
+        g.fillRoundedRectangle (boxR.toFloat(), 12.f);
+        g.setColour (Pal::line);
+        g.drawRoundedRectangle (boxR.toFloat().reduced (0.5f), 12.f, 1.f);
+        g.setColour (Pal::text);
+        g.setFont (uiFont (14.f, true));
+        g.drawText ("Cache Management", titleR, juce::Justification::centredLeft, false);
+        g.setFont (uiFont (15.f, true));
+        g.drawText (usedText, usedR, juce::Justification::centredRight, false);
+        const auto track = barR.toFloat();
+        g.setColour (Pal::field);
+        g.fillRoundedRectangle (track, track.getHeight() * 0.5f);
+        g.setColour (frac >= 1.f ? Pal::head : frac > 0.85f ? Pal::warn : Pal::accent);
+        g.fillRoundedRectangle (track.withWidth (juce::jmax (track.getHeight(), track.getWidth() * frac)), track.getHeight() * 0.5f);
+        g.setColour (Pal::faint);
+        g.setFont (uiFont (11.f));
+        g.drawText (TR ("Sayıya tıkla: 100 MB, 300 MB, 500 MB, 1 GB arasında değişir"), hint1R, juce::Justification::centredLeft, false);
+        g.drawText (TR ("Sayıya tıkla: 1-90 arası gün gir"), hint2R, juce::Justification::centredLeft, false);
+    }
+
+    void resized() override
+    {
+        cardR = getLocalBounds().withSizeKeepingCentre (440, 320);
+        closeBtn.setBounds (cardR.getRight() - 12 - 26, cardR.getY() + 12, 26, 26);
+        licR = { cardR.getX() + 20, cardR.getY() + 20, cardR.getWidth() - 40 - 30, 28 };
+        boxR = { cardR.getX() + 20, cardR.getY() + 62, cardR.getWidth() - 40, 238 };
+        const int x = boxR.getX() + 16, w = boxR.getWidth() - 32, y = boxR.getY();
+        titleR = { x, y + 14, w, 20 };
+        usedR = { x, y + 42, w / 2 - 6, 26 };
+        limitBtn.setBounds (x + w / 2 + 2, y + 42, 80, 26);
+        barR = { x, y + 78, w, 8 };
+        hint1R = { x, y + 92, w, 16 };
+        clearBtn.setBounds (x, y + 120, w, 34);
+        daysLabel.setBounds (x, y + 170, 44, 26);
+        daysText.setBounds (x + 52, y + 170, w - 52, 26);
+        hint2R = { x, y + 202, w, 16 };
+    }
+
+    void mouseDown (const juce::MouseEvent& e) override { if (! cardR.contains (e.getPosition())) closePanel(); }
+
+private:
+    static juce::String clearText() { return TR ("Önbelleği temizle"); }
+    void disarm() { armed = false; clearBtn.setButtonText (clearText()); }
+    void apply() { Settings::get().save(); cachePrune (keepFile()); refresh(); }
+
+    void refresh()
+    {
+        const auto& s = Settings::get();
+        const int mb = s.cacheMB.load();
+        const auto used = cacheBytes();
+        frac = juce::jlimit (0.f, 1.f, (float) ((double) used / ((double) mb * 1048576.0)));
+        usedText = juce::String ((double) used / 1048576.0, 1) + " MB /";
+        limitBtn.text = mb >= 1000 ? juce::String (mb / 1000) + " GB" : juce::String (mb) + " MB";
+        limitBtn.repaint();
+        if (! daysLabel.isBeingEdited()) daysLabel.setText (juce::String (s.cacheDays.load()), juce::dontSendNotification);
+
+        licOk = lm.allowed();
+        licHead = {};
+        if (! licOk) licTail = TR ("Lisans etkin değil");
+        else
+        {
+            licHead = TR ("Aktif!");
+            const auto sec = lm.remainingSec();
+            if (sec < 0) licTail = TR ("Lisans: Ömür boyu");
+            else if (sec < 3600) licTail = TR ("Lisans: ") + juce::String (juce::jmax<juce::int64> (1, (sec + 59) / 60)) + TR (" dakika kaldı");
+            else if (sec < 86400) licTail = TR ("Lisans: ") + juce::String ((sec + 3599) / 3600) + TR (" saat kaldı");
+            else licTail = TR ("Lisans: ") + juce::String ((sec + 86399) / 86400) + TR (" gün kaldı");
+        }
+        repaint();
+    }
+
+    void timerCallback() override
+    {
+        if (armed && (juce::int32) (juce::Time::getMillisecondCounter() - armUntil) > 0) disarm();
+        if (++tick % 4 == 0) refresh();
+    }
+
+    LicenseManager& lm;
+    std::function<juce::File()> keepFile;   // şu an açık instance'ın önbellek dosyası: boyut / yaş temizliğinde silinmez
+    CloseBtn closeBtn;
+    ClickText limitBtn;
+    juce::TextButton clearBtn;
+    juce::Label daysLabel, daysText;
+    juce::Rectangle<int> cardR, licR, boxR, titleR, usedR, barR, hint1R, hint2R;
+    juce::String usedText, licHead, licTail;
+    float frac = 0.f;
+    bool licOk = false, armed = false;
+    juce::uint32 armUntil = 0;
+    int tick = 0;
+};
+
 class MadenciEditor : public juce::AudioProcessorEditor, private juce::Timer
 {
 public:
@@ -598,13 +799,14 @@ private:
     MadenciProcessor& proc;
     MadenciLook look;
     LicenseOverlay license { *proc.lic };
+    SettingsPanel settingsPanel { *proc.lic, [this] { return cacheDir().getChildFile (proc.state->trackId + ".mdc"); } };
     juce::TooltipWindow tooltip { this, 450 };
     TimelineComponent timeline;
     FxPanel panel;
     juce::TextButton scanBtn { "Tara" };
     ColourBtn colourBtn;
     int lastColourOn = 1;       // sol tıkla açılınca dönülecek mod
-    IconButton prevBtn, playBtn, loopBtn, undoBtn, redoBtn, fullBtn;
+    IconButton prevBtn, playBtn, loopBtn, undoBtn, redoBtn, fullBtn, settingsBtn;
     bool fullscreen = false, fsPartial = false;   // fsPartial: son seçilen mod (F11 / F bunu kullanır)
     int savedW = 0, savedH = 0;
     std::unique_ptr<juce::TopLevelWindow> fsWin;       // FL Studio: editör host'un child penceresinden çıkıp bu çerçevesiz pencerede tam ekran olur

@@ -371,11 +371,14 @@ MadenciEditor::MadenciEditor (MadenciProcessor& p)
             if (safeThis != nullptr && r > 0) safeThis->setFullscreen (true, r == 2);
         });
     };
-    for (auto* b : { &prevBtn, &playBtn, &loopBtn, &undoBtn, &redoBtn, &fullBtn }) addAndMakeVisible (b);
+    settingsBtn.icon = Icon::gear();
+    settingsBtn.setTooltip (TR ("Ayarlar"));
+    settingsBtn.onClick = [this] { settingsPanel.toggle(); };
+    for (auto* b : { &prevBtn, &playBtn, &loopBtn, &undoBtn, &redoBtn, &fullBtn, &settingsBtn }) addAndMakeVisible (b);
 
     // Boşluk her zaman transport'a gitsin: düğmeler odağı (ve Boşluk'la "tıklanmayı") kapmasın, odak editörde / timeline'da kalsın
     setWantsKeyboardFocus (true);
-    for (auto* b : std::initializer_list<juce::Button*> { &prevBtn, &playBtn, &loopBtn, &undoBtn, &redoBtn, &fullBtn, &scanBtn }) b->setWantsKeyboardFocus (false);
+    for (auto* b : std::initializer_list<juce::Button*> { &prevBtn, &playBtn, &loopBtn, &undoBtn, &redoBtn, &fullBtn, &settingsBtn, &scanBtn }) b->setWantsKeyboardFocus (false);
     spaceHookAdd (*this);
 
     timeLabel.setFont (monoFont (16.f));
@@ -424,6 +427,7 @@ MadenciEditor::MadenciEditor (MadenciProcessor& p)
     timerCallback();
     startTimerHz (30);   // otomasyon çalarken knob'larda akıcı yürüsün
 
+    addChildComponent (settingsPanel);
     addChildComponent (license);   // en üstte: lisans yokken tüm arayüzü kaplar
     setSize (1120, 680);
     setResizable (true, true);
@@ -452,6 +456,7 @@ bool MadenciEditor::keyPressed (const juce::KeyPress& k)
     const auto m = k.getModifiers();
     const int c = k.getKeyCode() < 256 ? (int) juce::CharacterFunctions::toLowerCase ((juce::juce_wchar) k.getKeyCode()) : 0;
     if (k == juce::KeyPress::F11Key || (c == 'f' && ! m.isAnyModifierKeyDown())) { toggleFullscreen(); return true; }
+    if (k == juce::KeyPress::escapeKey && settingsPanel.isVisible()) { settingsPanel.closePanel(); return true; }
     if (k == juce::KeyPress::escapeKey && fullscreen) { toggleFullscreen(); return true; }
     if (m.isCommandDown() && ! m.isAltDown())
     {
@@ -1456,6 +1461,7 @@ void MadenciEditor::paint (juce::Graphics& g)
 void MadenciEditor::resized()
 {
     license.setBounds (getLocalBounds());
+    settingsPanel.setBounds (getLocalBounds());
     auto a = getLocalBounds();
     barR = a.removeFromTop (56);
     auto top = barR.reduced (16, 11);
@@ -1477,6 +1483,8 @@ void MadenciEditor::resized()
     scanBtn.setBounds (top.removeFromRight (70));
     top.removeFromRight (6);
     fullBtn.setBounds (top.removeFromRight (34));
+    top.removeFromRight (4);
+    settingsBtn.setBounds (top.removeFromRight (34));
     top.removeFromRight (4);
     colourBtn.setBounds (top.removeFromRight (34));
     top.removeFromRight (4);
@@ -1556,7 +1564,7 @@ namespace
 
 bool MadenciEditor::wantsFullscreenKey (int vk) const
 {
-    return vk != VK_ESCAPE || (fullscreen && ! timeline.popVisible());
+    return vk != VK_ESCAPE || (fullscreen && ! timeline.popVisible() && ! settingsPanel.isVisible());
 }
 
 // Tam ekran (fullscreen true): host'un üst pencerenin başlık / kenarlığı kaldırılıp monitörün tamamına oturtulur; false: eski stil ve konum geri gelir.

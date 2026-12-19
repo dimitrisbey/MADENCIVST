@@ -250,6 +250,23 @@ namespace Icon
         for (auto& c : d) p.addEllipse (c[0] - .06f, c[1] - .06f, .12f, .12f);
         return p;
     }
+    inline juce::Path gear()   // ayarlar: 8 dişli çark, ortası delik
+    {
+        juce::Path p; p.setUsingNonZeroWinding (false);
+        constexpr float ri = .33f, ro = .47f, hb = .27f, ht = .15f;
+        auto pt = [] (float r, float a) { return juce::Point<float> (.5f + r * std::cos (a), .5f + r * std::sin (a)); };
+        for (int i = 0; i < 8; ++i)
+        {
+            const float a = (float) i * juce::MathConstants<float>::pi * .25f;
+            for (auto v : { pt (ri, a - hb), pt (ro, a - ht), pt (ro, a + ht), pt (ri, a + hb) })
+            {
+                if (p.isEmpty()) p.startNewSubPath (v); else p.lineTo (v);
+            }
+        }
+        p.closeSubPath();
+        p.addEllipse (.36f, .36f, .28f, .28f);
+        return p;
+    }
     inline juce::Path fullscreen (bool exit)   // tam ekran: köşe ayraçları dışa (gir) / içe (çık) bakar
     {
         juce::Path p;

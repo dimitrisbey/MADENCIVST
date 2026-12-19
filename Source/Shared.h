@@ -401,12 +401,16 @@ struct Settings
 {
     std::atomic<double> syncMs { 0.0 };     // imleç gecikmesi: ses cihazı + host tamponu kadar geriden gösterilir
     std::atomic<int> colourMode { 0 };      // DAW track renkleri: 0 kapalı, 1 tam, 2 kısmi (sadece sol başlık)
+    std::atomic<int> cacheMB { 300 };       // disk önbelleği üst sınırı: 100 / 300 / 500 / 1000
+    std::atomic<int> cacheDays { 7 };       // bu kadar gün açılmayan proje önbelleği silinir (1-90)
     static Settings& get() { static Settings s; return s; }
     void save() const
     {
         cacheDir().createDirectory();
         cacheDir().getChildFile ("settings.txt").replaceWithText ("sync=" + juce::String (syncMs.load())
                                                                   + "\ncolor=" + juce::String (colourMode.load())
+                                                                  + "\ncacheMB=" + juce::String (cacheMB.load())
+                                                                  + "\ncacheDays=" + juce::String (cacheDays.load())
                                                                   + "\n");
     }
 private:
@@ -418,9 +422,12 @@ private:
             
             if (k == "sync") syncMs = juce::jlimit (0.0, 1000.0, v.getDoubleValue());
             if (k == "color") colourMode = juce::jlimit (0, 2, v.getIntValue());
+            if (k == "cacheMB" && (v.getIntValue() == 100 || v.getIntValue() == 300 || v.getIntValue() == 500 || v.getIntValue() == 1000)) cacheMB = v.getIntValue();
+            if (k == "cacheDays") cacheDays = juce::jlimit (1, 90, v.getIntValue());
         }
     }
 };
+#include "Cache.h"
 
 // Kaynak taraması sırasında vokal çıkışı susturulur. Süreli: arayüz ölürse kendiliğinden biter.
 inline std::atomic<juce::uint32> gSilentUntil { 0 };

@@ -25,6 +25,12 @@ public:
     bool allowed() const noexcept { return ok.load (std::memory_order_relaxed); }   // audio thread'den güvenli
     juce::String machineId() const { return machine; }
     juce::String message() const { const juce::ScopedLock l (lock); return msg; }
+    // Ayarlar paneli için: -1 = ömür boyu, >= 0 = bitişe kalan saniye
+    juce::int64 remainingSec() const noexcept
+    {
+        const auto e = expPub.load();
+        return e <= 0 ? -1 : juce::jmax<juce::int64> (0, e - (nowSec() - skewPub.load()));
+    }
     void activate (const juce::String& key) { { const juce::ScopedLock l (lock); pending = key.trim(); } notify(); }
 
 private:
@@ -39,6 +45,7 @@ private:
     juce::String machine, msg, pending, note;
     juce::File file;
     std::atomic<bool> ok { false };
+    std::atomic<juce::int64> expPub { 0 }, skewPub { 0 };   // remainingSec() için (evaluate yayınlar)
     Lic lic;
     juce::int64 exp = 0, at = 0, grace = 0, savedSeen = -1;
     juce::int64 lastTry = -1000000000, lastSaved = -1000000000;   // ms, monoton: saat geri alınsa da bekleme süreleri şaşmaz
@@ -94,6 +101,7 @@ private:
 
     void evaluate (juce::int64 now)
     {
+        expPub = lic.payload.isNotEmpty() ? exp : 0; skewPub = lic.skew;
         juce::String m = TR ("Lisans anahtarını gir.");
         bool good = false;
         if (lic.payload.isNotEmpty())

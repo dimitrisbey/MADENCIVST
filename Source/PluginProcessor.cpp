@@ -8,19 +8,35 @@
 #include "History.h"
 #include "Harmony.h"
 
-static constexpr int kMagic = 0x3243444d;   // "MDC2" (5 ms dilimli waveform + sayfa bayraklı kaynak ses)
+static constexpr int kMagic = 0x3343444d;     // "MDC3": seyrek sayfa + zlib (waveform ve kaynak ses birebir aynı)
+static constexpr int kMagicV2 = 0x3243444d;   // "MDC2": eski biçim, yalnızca okunur
 static constexpr int kPages = TrackState::kChunk >> TrackState::kPageBits;
+static constexpr int kPageLen = 1 << TrackState::kPageBits;
 static juce::File cacheFile (const juce::String& id) { return cacheDir().getChildFile (id + ".mdc"); }
 
 // Peaks + kaynak ses -> disk. Sadece çalma durunca / kapanırken çağrılır.
+// Yalnızca "dolu" sayfalar yazılır (dolu olmayan sayfa hiç okunmaz: captured() kapısı); dijital sessiz sayfa sadece bayrak olarak.
 static void saveCache (TrackState& t)
 {
     const auto f = cacheFile (t.trackId);
     f.getParentDirectory().createDirectory();
     t.dirty = false;
-    std::vector<std::pair<int, TrackState::Chunk*>> chunks;
+    struct Ch { int ci; TrackState::Chunk* c; std::uint8_t fl[kPages]; };   // fl: 0 = dolu değil, 1 = dolu + ses, 2 = dolu + sessiz (veri yok)
+    std::vector<Ch> chunks;
     for (int i = 0; i < TrackState::kChunks; ++i)
-        if (auto* c = t.chunk (i, false)) chunks.emplace_back (i, c);
+        if (auto* c = t.chunk (i, false))
+        {
+            Ch h { i, c, {} };
+            bool any = false;
+            for (int k = 0; k < kPages; ++k)
+                if (c->full[k].load (std::memory_order_relaxed))
+                {
+                    const auto* d = c->d + k * kPageLen;
+                    h.fl[k] = std::any_of (d, d + kPageLen, [] (std::int16_t s) { return s != 0; }) ? 1 : 2;
+                    any = true;
+                }
+            if (any) chunks.push_back (h);
+        }
     std::vector<float> pk ((size_t) TrackState::kBuckets);
     for (size_t i = 0; i < pk.size(); ++i) pk[i] = t.peaks[i].load (std::memory_order_relaxed);
 
@@ -30,27 +46,32 @@ static void saveCache (TrackState& t)
         if (o.failedToOpen()) { t.dirty = true; return; }
         o.writeInt (kMagic);
         o.writeDouble (t.audioSr);
-        o.write (pk.data(), pk.size() * sizeof (float));
-        o.writeInt ((int) chunks.size());
-        std::uint8_t fl[kPages];
-        for (auto& c : chunks)
+        juce::GZIPCompressorOutputStream z (o, 1);
+        z.write (pk.data(), pk.size() * sizeof (float));
+        z.writeInt ((int) chunks.size());
+        for (auto& h : chunks)
         {
-            for (int i = 0; i < kPages; ++i) fl[i] = c.second->full[i].load (std::memory_order_relaxed);
-            o.writeInt (c.first);
-            o.write (c.second->d, sizeof (c.second->d));
-            o.write (fl, sizeof (fl));
+            z.writeInt (h.ci);
+            z.write (h.fl, sizeof (h.fl));
+            for (int k = 0; k < kPages; ++k)
+                if (h.fl[k] == 1) z.write (h.c->d + k * kPageLen, kPageLen * sizeof (std::int16_t));
         }
     }
     if (! tmp.overwriteTargetFileWithTemporary()) t.dirty = true;
+    else cachePrune (f);
 }
 
 // Sadece henüz duyulmamış yerleri doldurur (bellekteki taze veri disktekinden önceliklidir).
 static void loadCache (TrackState& t, const juce::String& id)
 {
     const auto f = cacheFile (id);
-    juce::FileInputStream in (f);
-    if (in.failedToOpen() || in.readInt() != kMagic) return;
-    const double fsr = in.readDouble();
+    juce::FileInputStream fin (f);
+    if (fin.failedToOpen()) return;
+    const int magic = fin.readInt();
+    if (magic != kMagic && magic != kMagicV2) return;
+    const double fsr = fin.readDouble();
+    juce::GZIPDecompressorInputStream gz (fin);
+    juce::InputStream& in = magic == kMagic ? static_cast<juce::InputStream&> (gz) : fin;
     std::vector<float> pk ((size_t) TrackState::kBuckets);
     const int pkBytes = (int) (pk.size() * sizeof (float));
     if (in.read (pk.data(), pkBytes) != pkBytes) return;
@@ -66,7 +87,20 @@ static void loadCache (TrackState& t, const juce::String& id)
         for (int k = 0; k < count; ++k)
         {
             const int ci = in.readInt();
-            if (in.read (c->d, (int) sizeof (c->d)) != (int) sizeof (c->d) || in.read (fl, (int) sizeof (fl)) != (int) sizeof (fl)) break;
+            bool ok;
+            if (magic == kMagicV2)
+                ok = in.read (c->d, (int) sizeof (c->d)) == (int) sizeof (c->d) && in.read (fl, (int) sizeof (fl)) == (int) sizeof (fl);
+            else
+            {
+                std::memset (c->d, 0, sizeof (c->d));
+                ok = in.read (fl, (int) sizeof (fl)) == (int) sizeof (fl);
+                for (int i = 0; ok && i < kPages; ++i)
+                {
+                    if (fl[i] == 1) ok = in.read (c->d + i * kPageLen, kPageLen * (int) sizeof (std::int16_t)) == kPageLen * (int) sizeof (std::int16_t);
+                    fl[i] = fl[i] != 0;
+                }
+            }
+            if (! ok) break;
             if (ci < 0 || ci >= TrackState::kChunks) continue;
             auto* dst = t.chunk (ci, true);
             bool any = false;
@@ -78,8 +112,7 @@ static void loadCache (TrackState& t, const juce::String& id)
     }
 
     f.setLastModificationTime (juce::Time::getCurrentTime());   // eski önbellekleri temizle (120 gün dokunulmayan)
-    for (auto& o : cacheDir().findChildFiles (juce::File::findFiles, false, "*.mdc"))
-        if (o.getLastModificationTime() < juce::Time::getCurrentTime() - juce::RelativeTime::days (120)) o.deleteFile();
+    cachePrune (f);
 }
 
 static constexpr int kEraseRun = 10;       // üst üste bu kadar (5 ms'lik) sessiz dilim = waveform gerçekten silinir (50 ms)
