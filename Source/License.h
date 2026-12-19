@@ -15,6 +15,11 @@ public:
         auto id = juce::SystemStats::getUniqueDeviceID();
         if (id.isEmpty()) id = juce::SystemStats::getComputerName();
         machine = juce::SHA256 (("madenci-machine|" + id).toUTF8()).toHexString();
+        // Deneme tekrarını zorlaştırmak için bağımsız donanım parçaları: sunucu bunlardan herhangi biri daha önce görüldüyse denemeyi reddeder
+        using F = juce::SystemStats::MachineIdFlags;
+        for (auto f : { F::uniqueId, F::legacyUniqueId, F::fileSystemId })
+            for (const auto& s : juce::SystemStats::getMachineIdentifiers (f))
+                if (s.isNotEmpty()) parts.addIfNotAlreadyThere (juce::SHA256 ((juce::String ("madenci-part|") + s).toUTF8()).toHexString());
         file = juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory).getChildFile ("Madenci/license.dat");
         load();
         evaluate (nowSec());
@@ -43,6 +48,7 @@ private:
 
     juce::CriticalSection lock;
     juce::String machine, msg, pending, note;
+    juce::StringArray parts;
     juce::File file;
     std::atomic<bool> ok { false };
     std::atomic<juce::int64> expPub { 0 }, skewPub { 0 };   // remainingSec() için (evaluate yayınlar)
@@ -134,6 +140,7 @@ private:
         const auto nonce = juce::Uuid().toString();
         auto* o = new juce::DynamicObject();
         o->setProperty ("key", key); o->setProperty ("machine", machine); o->setProperty ("nonce", nonce);
+        o->setProperty ("parts", juce::var (parts));
         int code = 0;
         std::unique_ptr<juce::InputStream> in (juce::URL (kUrl).withPOSTData (juce::JSON::toString (juce::var (o), true)).createInputStream (
             juce::URL::InputStreamOptions (juce::URL::ParameterHandling::inPostData)
@@ -155,9 +162,11 @@ private:
             }
             else { lic = old; note = TR ("Sunucu yanıtı geçersiz."); }
         }
-        else if (st == "invalid" || st == "expired" || st == "limit")
+        else if (st == "invalid" || st == "expired" || st == "limit" || st == "trial_used" || st == "update_required")
         {
             note = st == "invalid" ? TR ("Geçersiz lisans anahtarı.") : st == "expired" ? TR ("Lisans süresi doldu.")
+                 : st == "update_required" ? TR ("Eklentiyi güncellemen gerekiyor.")
+                 : st == "trial_used" ? TR ("Bu bilgisayarda deneme zaten kullanıldı. Tam lisans satın al.")
                  : TR ("Bu lisans zaten 2 cihazda etkin. Destek ile iletişime geç.");
             if (! fresh) { lic = {}; save(); }   // kayıtlı lisans artık geçerli değil
         }
